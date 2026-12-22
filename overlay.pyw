@@ -65,7 +65,7 @@ class App:
         self.ui = self.root.winfo_fpixels("1i") / 96   # Windows display scaling
         self.size = float(self.store.get("size", 1))
         self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True, "-alpha", float(self.store.get("alpha", 0.9)))
+        self.root.attributes("-topmost", True, "-alpha", self.alpha())
         self.root.configure(bg=BG)
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
         self.canvas.pack()
@@ -76,14 +76,16 @@ class App:
         self.canvas.bind("<Button-3>", self.menu)
         self.compute()
         self.draw()
-        x, y = int(self.store.get("x", 24)), int(self.store.get("y", 24))
+        # Top right of the main screen until it is moved.
+        corner = user32.GetSystemMetrics(0) - self.canvas.winfo_reqwidth() - 12
+        x, y = int(self.store.get("x", corner)), int(self.store.get("y", 12))
         # Back on screen if a monitor was unplugged.
         left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
         x = min(max(x, left), left + user32.GetSystemMetrics(78) - 60)
         y = min(max(y, top), top + user32.GetSystemMetrics(79) - 40)
         self.root.geometry(f"+{x}+{y}")
         self.root.update_idletasks()
-        self.never_take_focus()
+        self.list_in_alt_tab()
         self.root.deiconify()
         self.root.update()
         # Tk takes the focus when it opens a window: give it back, to the game for example.
@@ -94,22 +96,33 @@ class App:
         live.LiveFeed(self.settings, self.inbox).start()
         hotkeys.Hotkeys(KEYS, self.inbox).start()
 
+    def alpha(self):
+        # Never quite 1: Windows lets clicks through see-through windows only.
+        return min(float(self.store.get("alpha", 0.9)), 0.999)
+
     def save_names(self):
         known = self.store.names()
         for player, name in self.watcher.names.items():
             if player not in known:
                 self.store.name(player, name)
 
-    def never_take_focus(self):
-        """A click on the overlay must not minimise or pause the game."""
-        user32 = ctypes.windll.user32
+    def list_in_alt_tab(self):
+        """Windows leaves borderless windows out of Alt+Tab and the taskbar unless told otherwise."""
+        user32 = self.user32 = ctypes.WinDLL("user32")
         user32.GetParent.restype = ctypes.c_void_p
         user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
         user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-        hwnd = user32.GetParent(self.root.winfo_id())
-        noactivate, toolwindow, exstyle = 0x08000000, 0x00000080, -20
-        user32.SetWindowLongPtrW(hwnd, exstyle, user32.GetWindowLongPtrW(hwnd, exstyle) | noactivate | toolwindow)
+        hwnd = self.hwnd = user32.GetParent(self.root.winfo_id())
+        appwindow, toolwindow, exstyle = 0x00040000, 0x00000080, -20
+        user32.SetWindowLongPtrW(hwnd, exstyle, user32.GetWindowLongPtrW(hwnd, exstyle) & ~toolwindow | appwindow)
+
+    def let_clicks_through(self, on):
+        transparent, exstyle = 0x00000020, -20
+        style = self.user32.GetWindowLongPtrW(self.hwnd, exstyle)
+        wanted = style | transparent if on else style & ~transparent
+        if wanted != style:
+            self.user32.SetWindowLongPtrW(self.hwnd, exstyle, wanted)
 
     # Data
 
@@ -157,6 +170,7 @@ class App:
 
     def listen(self):
         try:
+            self.let_clicks_through(hotkeys.click_through())
             while not self.inbox.empty():
                 kind, what = self.inbox.get()
                 if kind == "live":
@@ -305,9 +319,14 @@ class App:
         self.store.set(name, value)
         self.peek = None
         self.size = float(self.store.get("size", 1))
-        self.root.attributes("-alpha", float(self.store.get("alpha", 0.9)))
+        self.root.attributes("-alpha", self.alpha())
         self.compute()
+        x, width = self.root.winfo_x(), self.root.winfo_width()
         self.draw()
+        grown = self.canvas.winfo_reqwidth() - width
+        if grown and x + width / 2 > self.root.winfo_screenwidth() / 2:   # on the right: keep the right edge in place
+            self.root.geometry(f"+{x - grown}+{self.root.winfo_y()}")
+            self.store.set("x", x - grown)
 
     def menu(self, e):
         style = dict(tearoff=0, bg=PANEL, fg=TEXT, activebackground=LINE, activeforeground=TEXT, font=(FONT, 10))
@@ -698,6 +717,7 @@ def main():
     if ctypes.get_last_error() == 183:   # already running
         return
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RLMMROverlay")   # own taskbar icon, not Python's
     App(t.log_dir(), Path(os.environ["LOCALAPPDATA"]) / "RLMMROverlay").root.mainloop()
 
 

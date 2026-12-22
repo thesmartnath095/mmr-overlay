@@ -6,12 +6,14 @@ A small always-on-top window that shows your Rocket League MMR, session wins and
 
 1. In Rocket League: Settings > Video > Display Mode > **Borderless**.
 2. Download `MMR-overlay-windows.zip` from the [latest release](https://github.com/thesmartnath095/mmr-overlay/releases/latest), extract all of it, and open `MMR overlay.exe`. Windows only, nothing to install.
-3. Drag the overlay where you want it. Right-click for the playlist, size, opacity, a new session or quit. Double-click for the history page.
+3. The overlay opens at the top right. Drag it where you want it. Right-click for the playlist, size, opacity, a new session or quit. Double-click for the history page.
 
 | Shortcut | What it does |
 |---|---|
 | Ctrl+G | Switches between Ranked 1v1, 2v2, 3v3 and Casual (the casual mode you played last). Goes back to the one you play at the next search |
 | Ctrl+Shift+G | Opens the opponents' public profiles (ranks and best ranks) in your browser |
+
+While Rocket League is in front, clicks go through the overlay to the game, so the hidden mouse cannot open its menu by accident. To use it, pick **RL MMR overlay** with Alt+Tab or in the taskbar.
 
 The shortcuts work only while Rocket League or the overlay is in front.
 
