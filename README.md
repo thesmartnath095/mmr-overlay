@@ -1,0 +1,82 @@
+# MMR overlay
+
+A small always-on-top window that shows your Rocket League MMR, session wins and losses, and recent results.
+
+## Use it
+
+1. In Rocket League: Settings > Video > Display Mode > **Borderless**.
+2. Download `MMR-overlay-windows.zip` from the [latest release](https://github.com/thesmartnath095/mmr-overlay/releases/latest), extract all of it, and open `MMR overlay.exe`. Windows only, nothing to install.
+3. Drag the overlay where you want it. Right-click for the playlist, size, opacity, a new session or quit. Double-click for the history page.
+
+| Shortcut | What it does |
+|---|---|
+| Ctrl+G | Switches between Ranked 1v1, 2v2, 3v3 and Casual (the casual mode you played last). Goes back to the one you play at the next search |
+| Ctrl+Shift+G | Opens the opponents' public profiles (ranks and best ranks) in your browser |
+
+The shortcuts work only while Rocket League or the overlay is in front.
+
+To start it with Windows: press Win+R, type `shell:startup`, and put a shortcut to `MMR overlay.exe` (or `start.bat`) there.
+
+Windows may show a "Windows protected your PC" warning, because the app is not signed. If you would rather not run the `.exe`, run the code: install Python 3, download the source and double-click `start.bat`. `build.bat` makes the `.exe`.
+
+## Sessions
+
+A session starts with your first match after a break of more than 3 hours, all playlists together. Closing the game or the overlay does not end it. After 3 hours without a match, the overlay says "last session" and keeps those numbers until your next match. To start again at zero right away: right-click > **Start a new session**.
+
+## How it works
+
+Rocket League writes plain text logs in `Documents\My Games\Rocket League\TAGame\Logs`. When you search for a match, the log contains your current rating. The overlay reads that file every 2 seconds.
+
+It does not attach to the game, read its memory, inject anything or send inputs. The only setting it can change is the optional one below, when you ask. History is saved in `%LOCALAPPDATA%\RLMMROverlay`, because the game deletes its old logs. Player ids are stored only as a short hash.
+
+## Dashboard
+
+Double-click the overlay. It covers Ranked 1v1, 2v2, 3v3 and Casual; the extra modes (Hoops, Rumble...) are left out. Four pages:
+
+- **MMR**: rating curve and last matches, by playlist
+- **Stats**: wins and losses by day, win rate by time of day, score, averages in wins and in losses
+- **Teammates**: win rate with each regular teammate (3 matches or more). Click a name to change it
+- **Notes**: what you want to remember while playing. The first 6 lines show on the overlay
+
+Party friends are read from the logs. Their names are filled in by live match info, or type them.
+
+## Live match info (optional)
+
+Right-click > **Turn on live match info**, with the game closed. This turns on Rocket League's official Stats API, a feed the game offers on your own PC. It changes one number (`PacketSendRate`) in your settings file `TAGame\Config\TAStatsAPI.ini`, and keeps a copy next to it. To undo, set it back to 0.
+
+You then get:
+
+- the names of your opponents, in ranked and casual
+- your record against players you met before
+- the win or loss as soon as the match ends
+- your goals, assists, saves, shots and demos, and the names of your teammates
+
+The feed has no ranks. Tracker Network has no public Rocket League API and refuses automated requests, so the overlay opens the profile pages in your browser when you ask, and never fetches them by itself.
+
+A game update can turn the setting off again.
+
+## Limits
+
+- **Without live match info, a result appears when you search again**, because that is when the game logs the new rating. Until then the match is "pending".
+- The game writes its log in blocks, so an update usually takes about 5 seconds, sometimes up to a minute.
+- When a friend leads the party, the log shows the friend's rating. You still get the win or loss, but your own MMR updates the next time you search alone or as leader.
+- When several matches fit more than one explanation, they are marked "Not sure" and not counted.
+- Tournaments and private matches have no rating.
+- An update of the game could change its log format.
+
+## Files
+
+| File | Role |
+|---|---|
+| `tracker.py` | Reads the logs, works out results, stores history |
+| `overlay.pyw` | The overlay and the history page |
+| `live.py` | Opponents and results from the official Stats API |
+| `icon.ico` | Logo of the desktop shortcut and the dashboard |
+| `hotkeys.py` | The two shortcuts |
+| `test_tracker.py` | Tests: `python -m unittest` |
+| `build.bat` | Builds the `.exe` with PyInstaller |
+| `check.py` | Prints what the tracker finds in your logs |
+
+## License
+
+MIT, see `LICENSE`. This is a fan project, not affiliated with Psyonix or Epic Games.
