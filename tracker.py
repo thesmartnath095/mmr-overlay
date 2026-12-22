@@ -22,7 +22,9 @@ PLAYLISTS = {
 }
 RANKED, CASUAL = (10, 11, 13), (2, 3, 1, 4)
 NOT_COUNTED = {6}  # private matches have no rating and no matchmaking result
-SESSION_GAP = timedelta(hours=3)
+DAY_STARTS = 6  # o'clock: playing past midnight stays in the same session
+# Playing time: between two matches a longer break than this is not counted, nor much after the last one.
+LONGEST_WAIT, LAST_MATCH = timedelta(minutes=15), timedelta(minutes=10)
 # A bigger jump than this between two searches is a season reset or placements, not one match.
 MAX_ONE_MATCH = 150
 
@@ -217,6 +219,13 @@ class Store:
         self.db.execute("insert or replace into meta values (?, ?)", (name, str(value)))
         self.db.commit()
 
+    def resets(self) -> list[datetime]:
+        """When the player started a new session by hand."""
+        return [datetime.fromisoformat(x) for x in f"{self.get('reset', '')} {self.get('resets', '')}".split()]
+
+    def add_reset(self, at: datetime):
+        self.set("resets", f"{self.get('resets', '')} {at.isoformat()}".strip())
+
 
 class LogWatcher:
     """Reads what was added to the logs. Files are opened for a moment, never kept open."""
@@ -374,18 +383,62 @@ def rating_change(events: list[Event], account: str, playlist: int, since: datet
     return to_mmr(own[-1].value) - to_mmr((before[-1] if before else own[0]).value)
 
 
-def session_start(matches: list[Match], reset: datetime | None = None) -> datetime | None:
-    """First match after the last long break (or after a manual reset)."""
-    start = None
-    for a, b in zip([None, *matches], matches):
-        if a is None or b.at - a.at > SESSION_GAP:
-            start = b.at
-    return max(filter(None, (start, reset)), default=None)
+def day_start(now: datetime) -> datetime:
+    """6 in the morning, local time, of the day being played."""
+    day = (now.astimezone() - timedelta(hours=DAY_STARTS)).date()
+    return datetime(day.year, day.month, day.day, DAY_STARTS).astimezone(timezone.utc)
 
 
-def session_over(matches: list[Match], since: datetime | None, now: datetime) -> bool:
-    """True once the break is long enough for the next match to start a new session."""
-    return since is not None and now - max([since, *(m.at for m in matches)]) > SESSION_GAP
+def session_start(now: datetime, resets: list[datetime]) -> datetime:
+    """One session a day, unless the player starts a new one by hand."""
+    return max([day_start(now), *(r for r in resets if r <= now)])
+
+
+def sessions(matches: list[Match], resets: list[datetime]) -> list[list[Match]]:
+    out: dict[datetime, list[Match]] = {}
+    for m in matches:
+        out.setdefault(session_start(m.at, resets), []).append(m)
+    return list(out.values())
+
+
+def played_time(session: list[Match], now: datetime) -> timedelta:
+    """Time spent playing, from the starts of the matches. Long breaks are left out."""
+    starts = [m.at for m in session]
+    total = sum((min(b - a, LONGEST_WAIT) for a, b in zip(starts, starts[1:])), timedelta())
+    return total + (max(min(now - starts[-1], LAST_MATCH), timedelta()) if starts else timedelta())
+
+
+def duration(time: timedelta) -> str:
+    hours, minutes = divmod(int(time.total_seconds()) // 60, 60)
+    return f"{hours}h{minutes:02}" if hours else f"{minutes} min"
+
+
+def session_change(events: list[Event], account: str, session: list[Match], playlist: int) -> int:
+    """
+    Own MMR change over a session: from the rating before its first match to the one after its last
+    match, which the game only logs at the next search, maybe days later.
+    """
+    starts = [m.at for m in session if m.playlist == playlist]
+    own = [e for e in events if e.kind == "rating" and e.owner == "me" and e.account == account and e.playlist == playlist]
+    if not starts or not own:
+        return 0
+    seen = [e for e in own if e.at <= starts[-1]]
+    first = next((e for e in reversed(own) if e.at <= starts[0]), own[0])
+    last = seen[-1] if seen else own[0]
+    after = next((e for e in own if e.at > starts[-1]), last)
+    if abs(after.value - last.value) * 20 <= MAX_ONE_MATCH:   # more: a season reset came in between
+        last = after
+    return to_mmr(last.value) - to_mmr(first.value)
+
+
+def peak(events: list[Event], account: str, playlist: int) -> int | None:
+    """Best own MMR recorded in this playlist."""
+    return max((to_mmr(e.value) for e in events if e.kind == "rating" and e.owner == "me" and e.account == account and e.playlist == playlist), default=None)
+
+
+def snap(pos: int, size: int, low: int, high: int, near: int) -> int:
+    """Stick to an edge of the screen when close to it."""
+    return low if abs(pos - low) <= near else high - size if abs(pos + size - high) <= near else pos
 
 
 def main_playlists(matches: list[Match]) -> list[int]:
@@ -462,6 +515,10 @@ def by_mate(matches: list[Match], least=3) -> list[tuple[str | None, int, int]]:
             for mate in [mate for mate in m.mates if met[mate] >= least] or (None,):
                 out.setdefault(mate, [0, 0])[m.result == "loss"] += 1
     return sorted(((k, w, l) for k, (w, l) in out.items()), key=lambda r: -(r[1] + r[2]))
+
+
+def short_name(playlist: int) -> str:
+    return playlist_name(playlist).removeprefix("Ranked ")
 
 
 def playlist_name(playlist: int) -> str:

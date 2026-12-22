@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import hotkeys
 import live
 import tracker as t
 
@@ -214,12 +215,44 @@ class Overlay(unittest.TestCase):
         self.assertEqual(t.next_playlist(13, []), 2)
         self.assertEqual(t.next_playlist(None, []), 10)
 
-    def test_session_over(self):
-        matches, hours = [t.Match(self.AT, 11)], lambda n: self.AT + timedelta(hours=n)
-        self.assertFalse(t.session_over(matches, self.AT, hours(2)))
-        self.assertTrue(t.session_over(matches, self.AT, hours(4)))
-        self.assertFalse(t.session_over(matches, hours(4), hours(5)))   # started again by hand
-        self.assertFalse(t.session_over([], None, hours(4)))
+    def test_one_session_a_day_and_by_hand(self):
+        local = lambda d, h: datetime(2026, 12, d, h).astimezone(timezone.utc)
+        ms = [t.Match(local(*x), 11) for x in ((20, 20), (21, 2), (21, 10), (21, 18), (22, 5), (22, 7))]
+        split = lambda resets: [len(s) for s in t.sessions(ms, resets)]
+        self.assertEqual(split([]), [2, 3, 1])
+        self.assertEqual(split([local(21, 12)]), [2, 1, 2, 1])
+        self.assertEqual(t.session_start(local(21, 13), [local(21, 12)]), local(21, 12))
+        self.assertEqual(t.session_start(local(22, 13), [local(21, 12)]), local(22, 6))
+        s = t.Store(":memory:")
+        s.add_reset(local(20, 1)); s.add_reset(local(21, 1))
+        self.assertEqual(s.resets(), [local(20, 1), local(21, 1)])
+
+    def test_played_time_skips_breaks(self):
+        ms = [t.Match(self.AT + timedelta(minutes=n), 11) for n in (0, 10, 130)]
+        time = lambda n: t.duration(t.played_time(ms, self.AT + timedelta(minutes=n)))
+        self.assertEqual([time(133), time(140), time(900)], ["28 min", "35 min", "35 min"])
+        self.assertEqual(t.duration(timedelta(minutes=65)), "1h05")
+        self.assertEqual(t.played_time([], self.AT), timedelta())
+
+    def test_session_change_and_peak(self):
+        ev = Log().search(1000).join().end().search(1009).join().end().search(1018).join().end().search(1009).events()
+        me, ms = ev[0].account, t.build_matches(ev, ev[0].account)
+        # The last match of each part counts in its own part, though its rating comes later.
+        self.assertEqual([t.session_change(ev, me, part, 11) for part in (ms[:2], ms[2:], ms)], [18, -9, 9])
+        self.assertEqual(t.session_change(ev, me, ms, 13), 0)
+        self.assertEqual((t.peak(ev, me, 11), t.peak(ev, me, 13)), (1018, None))
+        reset = Log().search(1600).join().end().search(1609).join().end().search(1200).events()
+        self.assertEqual(t.session_change(reset, me, t.build_matches(reset, me), 11), 9)
+
+    def test_snap(self):
+        self.assertEqual([t.snap(x, 200, 0, 1920, 16) for x in (10, -12, 300, 1710, 1730)], [0, 0, 300, 1720, 1720])
+
+    def test_shortcuts(self):
+        self.assertEqual(hotkeys.parse("Ctrl+Shift+G"), (0x6, 0x47))
+        self.assertEqual(hotkeys.combo(0x5, 0x47), "Ctrl+Shift+G")
+        self.assertEqual(hotkeys.combo(0, 0x74), "F5")
+        for state, key in ((0, 0x47), (0x1, 0x47), (0x4, 0x11), (0x20000, 0x73)):   # G, Shift+G, Ctrl alone, Alt+F4
+            self.assertIsNone(hotkeys.combo(state, key))
 
 
 class Files(unittest.TestCase):

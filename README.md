@@ -6,14 +6,17 @@ A small always-on-top window that shows your Rocket League MMR, session wins and
 
 1. In Rocket League: Settings > Video > Display Mode > **Borderless**.
 2. Download `MMR-overlay-windows.zip` from the [latest release](https://github.com/thesmartnath095/mmr-overlay/releases/latest), extract all of it, and open `MMR overlay.exe`. Windows only, nothing to install.
-3. The overlay opens at the top right. Drag it where you want it. Right-click for the playlist, size, opacity, a new session or quit. Double-click for the history page.
+3. The overlay opens at the top right. Drag it where you want it. It sticks to the edges of the screen. Right-click for the playlist, size, mini mode, opacity, a new session or quit. Double-click for the history page.
 
 | Shortcut | What it does |
 |---|---|
+| Ctrl+H | Shows or hides the overlay. If it is hidden and the game is closed, open the app again |
 | Ctrl+G | Switches between Ranked 1v1, 2v2, 3v3 and Casual (the casual mode you played last). Goes back to the one you play at the next search |
 | Ctrl+Shift+G | Opens the opponents' public profiles (ranks and best ranks) in your browser |
 
-While Rocket League is in front, clicks go through the overlay to the game, so the hidden mouse cannot open its menu by accident. To use it, pick **RL MMR overlay** with Alt+Tab or in the taskbar.
+The overlay is a normal window: it is in Alt+Tab and the taskbar, and you can click it at any time. The mouse also moves while the game hides it, so hide the overlay if you click it by accident during a match.
+
+To change the shortcuts: right-click > **Change shortcuts**.
 
 The shortcuts work only while Rocket League or the overlay is in front.
 
@@ -23,7 +26,11 @@ Windows may show a "Windows protected your PC" warning, because the app is not s
 
 ## Sessions
 
-A session starts with your first match after a break of more than 3 hours, all playlists together. Closing the game or the overlay does not end it. After 3 hours without a match, the overlay says "last session" and keeps those numbers until your next match. To start again at zero right away: right-click > **Start a new session**.
+There is one session a day, from 6 in the morning to 6 the next morning, all playlists together. Closing the game or the overlay does not end it. To start again at zero: right-click > **Start a new session**.
+
+The small time next to the playlist is how long you have played in this session. Breaks are left out: the wait between two matches counts for 15 minutes at most.
+
+"peak" is your best MMR in this playlist since the overlay started recording.
 
 ## How it works
 
@@ -33,10 +40,11 @@ It does not attach to the game, read its memory, inject anything or send inputs.
 
 ## Dashboard
 
-Double-click the overlay. It covers Ranked 1v1, 2v2, 3v3 and Casual; the extra modes (Hoops, Rumble...) are left out. Four pages:
+Double-click the overlay. It covers Ranked 1v1, 2v2, 3v3 and Casual; the extra modes (Hoops, Rumble...) are left out. Pages:
 
 - **MMR**: rating curve and last matches, by playlist
 - **Stats**: wins and losses by day, win rate by time of day, score, averages in wins and in losses
+- **Sessions**: time played, won and lost, and MMR change of each session
 - **Teammates**: win rate with each regular teammate (3 matches or more). Click a name to change it
 - **Notes**: what you want to remember while playing. The first 6 lines show on the overlay
 
@@ -74,7 +82,7 @@ A game update can turn the setting off again.
 | `overlay.pyw` | The overlay and the history page |
 | `live.py` | Opponents and results from the official Stats API |
 | `icon.ico` | Logo of the desktop shortcut and the dashboard |
-| `hotkeys.py` | The two shortcuts |
+| `hotkeys.py` | The shortcuts |
 | `test_tracker.py` | Tests: `python -m unittest` |
 | `build.bat` | Builds the `.exe` with PyInstaller |
 | `check.py` | Prints what the tracker finds in your logs |

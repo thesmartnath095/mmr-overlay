@@ -10,7 +10,8 @@ import queue
 import subprocess
 import tkinter as tk
 import webbrowser
-from datetime import datetime, timezone
+from ctypes import wintypes
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import messagebox, simpledialog
 
@@ -19,9 +20,10 @@ import live
 import tracker as t
 
 POLL_MS = 2000
-KEYS = {
-    "Ctrl+G": (hotkeys.MOD_CONTROL, ord("G")),                             # next playlist
-    "Ctrl+Shift+G": (hotkeys.MOD_CONTROL | hotkeys.MOD_SHIFT, ord("G")),   # opponents' profiles
+ACTIONS = {   # what a shortcut can do, and its default
+    "hide": ("Show or hide the overlay", "Ctrl+H"),
+    "next": ("Next playlist", "Ctrl+G"),
+    "profiles": ("Open the opponents' profiles", "Ctrl+Shift+G"),
 }
 BG, PANEL, LINE = "#0f1424", "#182038", "#2a3556"
 TEXT, MUTED, WIN, LOSS, ACCENT = "#f2f5ff", "#97a3c6", "#4ade80", "#fb7185", "#7cc4ff"
@@ -40,7 +42,7 @@ def tone(n):
 
 
 class App:
-    def __init__(self, folder: Path, data: Path):
+    def __init__(self, folder: Path, data: Path, wake=None):
         data.mkdir(parents=True, exist_ok=True)
         self.store = t.Store(data / "history.db")
         self.watcher = t.LogWatcher(folder)
@@ -50,11 +52,13 @@ class App:
         self.peek = None        # playlist shown by Ctrl+G, until the next search or match
         self.message = ""
         self.menu_open = False
+        self.shown, self.wake = True, wake   # wake: set when the app is opened a second time
+        self.pos, self.box = None, (0, 0)
         self.live = live.LiveMatch()
         self.settings = live.settings_file(folder)
         self.inbox = queue.SimpleQueue()
 
-        user32 = ctypes.WinDLL("user32")
+        user32 = self.user32 = ctypes.WinDLL("user32")
         user32.GetForegroundWindow.restype = ctypes.c_void_p
         front = user32.GetForegroundWindow()
         self.root = tk.Tk()
@@ -65,7 +69,7 @@ class App:
         self.ui = self.root.winfo_fpixels("1i") / 96   # Windows display scaling
         self.size = float(self.store.get("size", 1))
         self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True, "-alpha", self.alpha())
+        self.root.attributes("-topmost", True, "-alpha", float(self.store.get("alpha", 0.9)))
         self.root.configure(bg=BG)
         self.canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
         self.canvas.pack()
@@ -83,7 +87,7 @@ class App:
         left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
         x = min(max(x, left), left + user32.GetSystemMetrics(78) - 60)
         y = min(max(y, top), top + user32.GetSystemMetrics(79) - 40)
-        self.root.geometry(f"+{x}+{y}")
+        self.move(x, y)
         self.root.update_idletasks()
         self.list_in_alt_tab()
         self.root.deiconify()
@@ -94,11 +98,11 @@ class App:
         self.root.after(POLL_MS, self.tick)
         self.root.after(100, self.listen)
         live.LiveFeed(self.settings, self.inbox).start()
-        hotkeys.Hotkeys(KEYS, self.inbox).start()
+        self.hot = hotkeys.Hotkeys(self.keys(), self.inbox)
+        self.hot.start()
 
-    def alpha(self):
-        # Never quite 1: Windows lets clicks through see-through windows only.
-        return min(float(self.store.get("alpha", 0.9)), 0.999)
+    def keys(self):
+        return {action: self.store.get(f"key_{action}", default) for action, (_, default) in ACTIONS.items()}
 
     def save_names(self):
         known = self.store.names()
@@ -107,22 +111,46 @@ class App:
                 self.store.name(player, name)
 
     def list_in_alt_tab(self):
-        """Windows leaves borderless windows out of Alt+Tab and the taskbar unless told otherwise."""
-        user32 = self.user32 = ctypes.WinDLL("user32")
+        """In Alt+Tab and the taskbar like any window, but a click on it leaves the game in front."""
+        user32 = self.user32
         user32.GetParent.restype = ctypes.c_void_p
         user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
         user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-        hwnd = self.hwnd = user32.GetParent(self.root.winfo_id())
-        appwindow, toolwindow, exstyle = 0x00040000, 0x00000080, -20
-        user32.SetWindowLongPtrW(hwnd, exstyle, user32.GetWindowLongPtrW(hwnd, exstyle) & ~toolwindow | appwindow)
+        self.hwnd = user32.GetParent(self.root.winfo_id())
+        noactivate, appwindow, toolwindow, exstyle = 0x08000000, 0x00040000, 0x00000080, -20
+        user32.SetWindowLongPtrW(self.hwnd, exstyle, user32.GetWindowLongPtrW(self.hwnd, exstyle) & ~toolwindow | appwindow | noactivate)
 
-    def let_clicks_through(self, on):
-        transparent, exstyle = 0x00000020, -20
-        style = self.user32.GetWindowLongPtrW(self.hwnd, exstyle)
-        wanted = style | transparent if on else style & ~transparent
-        if wanted != style:
-            self.user32.SetWindowLongPtrW(self.hwnd, exstyle, wanted)
+    def show(self, on):
+        """Straight through Windows: Tk would take the focus from the game."""
+        self.shown = on
+        self.user32.ShowWindow(ctypes.c_void_p(self.hwnd), 4 if on else 0)   # show without activating, hide
+
+    def screen(self, x, y):
+        """Edges of the monitor at this point."""
+        class Info(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("all", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+        info = Info(size=ctypes.sizeof(Info))
+        self.user32.MonitorFromPoint.restype = ctypes.c_void_p
+        monitor = self.user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
+        self.user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info))
+        return info.all
+
+    def move(self, x, y):
+        self.pos = x, y
+        self.root.geometry(f"+{x}+{y}")
+
+    def fit(self, w, h):
+        """Resize, keeping the corner closest to the corner of the screen where it is."""
+        (old_w, old_h), self.box = self.box, (w, h)
+        self.canvas.configure(width=w, height=h)
+        if self.pos and (old_w, old_h) != (w, h):
+            x, y = self.pos
+            mid_x, mid_y = x + old_w // 2, y + old_h // 2
+            edges = self.screen(mid_x, mid_y)
+            self.move(x + old_w - w if mid_x > (edges.left + edges.right) / 2 else x,
+                      y + old_h - h if mid_y > (edges.top + edges.bottom) / 2 else y)
+            self.drop()
 
     # Data
 
@@ -137,13 +165,19 @@ class App:
         latest = max([*played, *searched], key=lambda e: e.at, default=None)
         pinned = self.store.get("playlist", "auto")
         self.playlist = self.peek or (int(pinned) if pinned != "auto" else latest.playlist if latest else None)
-        reset = self.store.get("reset")
-        self.since = t.session_start(self.matches, datetime.fromisoformat(reset) if reset else None)
-        self.session = [m for m in self.matches if self.since and m.at >= self.since and m.playlist == self.playlist]
-        self.over = self.session_over()
+        self.clock = self.read_clock()
+        self.session = [m for m in self.today if m.playlist == self.playlist]
 
-    def session_over(self):
-        return t.session_over(self.matches, self.since, datetime.now(timezone.utc))
+    def read_clock(self):
+        """Start of the session and time played: both can change without anything new in the log."""
+        now = datetime.now(timezone.utc)
+        since = t.session_start(now, self.store.resets())
+        self.today = [m for m in self.matches if m.at >= since]
+        return since, t.duration(t.played_time(self.today, now))
+
+    def new_session(self):
+        self.store.add_reset(datetime.now(timezone.utc))
+        self.update()
 
     def tick(self):
         try:
@@ -153,9 +187,9 @@ class App:
                 if any(e.kind in ("rating", "join") for e in new):
                     self.peek = None
                 self.update()
-            elif self.over != self.session_over():   # the long break has just passed
+            elif self.clock != self.read_clock():
                 self.update()
-            if not self.menu_open:   # it would cover its own menu
+            if self.shown and not self.menu_open:   # it would cover its own menu
                 self.root.attributes("-topmost", True)
         finally:
             self.root.after(POLL_MS, self.tick)
@@ -170,14 +204,17 @@ class App:
 
     def listen(self):
         try:
-            self.let_clicks_through(hotkeys.click_through())
+            if self.wake and ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(self.wake), 0) == 0:
+                self.show(True)
             while not self.inbox.empty():
                 kind, what = self.inbox.get()
                 if kind == "live":
                     self.on_live(what)
                 elif kind == "taken":
                     self.say(f"{what} is used by another app")
-                elif what == "Ctrl+G":
+                elif what == "hide":
+                    self.show(not self.shown)
+                elif what == "next":
                     self.next_playlist()
                 else:
                     self.open_profiles()
@@ -247,6 +284,9 @@ class App:
     # Overlay
 
     def draw(self):
+        if self.store.get("mini", "0") == "1":
+            self.draw_mini()
+            return
         c, k = self.canvas, self.ui * self.size
         px = lambda n: round(n * k)
         font = lambda n, bold=False: (FONT, -px(n), "bold" if bold else "normal")
@@ -259,22 +299,27 @@ class App:
             c.create_line(px(12), px(h), px(w - 12), px(h), fill=LINE)
             item = c.create_text(px(12), px(h + 9), text=reminder, fill=TEXT, font=font(13), anchor="nw", width=px(w - 24))
             bottom = c.bbox(item)[3] + px(9)
-        c.configure(width=px(w), height=bottom)
+        self.fit(px(w), bottom)
         c.create_rectangle(0, 0, px(w) - 1, bottom - 1, outline=LINE)
         if self.playlist is None:
             c.create_text(px(w / 2), px(52), text="Queue for a match\nto see your MMR", fill=MUTED, font=font(14), justify="center")
             return
         s = t.summary(self.session)
         rating = self.ratings.get(self.playlist)
-        delta = t.rating_change(self.events, self.account, self.playlist, self.since) if self.since else 0
-        c.create_text(px(12), px(17), text=t.playlist_name(self.playlist), fill=MUTED, font=font(13, True), anchor="w")
+        delta = t.session_change(self.events, self.account, self.session, self.playlist)
+        name = c.create_text(px(12), px(17), text=t.playlist_name(self.playlist), fill=MUTED, font=font(13, True), anchor="w")
+        if self.today:
+            c.create_text(c.bbox(name)[2] + px(7), px(18), text=self.clock[1], fill=MUTED, font=font(10), anchor="w")
         x = px(w - 12)
         for text, color in ((f"{s['losses']}L", LOSS), (f"{s['wins']}W", WIN)):
             item = c.create_text(x, px(17), text=text, fill=color, font=font(14, True), anchor="e")
             x = c.bbox(item)[0] - px(5)
-        c.create_text(px(12), px(49), text=str(t.to_mmr(rating.value)) if rating else "...", fill=TEXT, font=font(34, True), anchor="w")
+        mmr = c.create_text(px(12), px(49), text=str(t.to_mmr(rating.value)) if rating else "...", fill=TEXT, font=font(34, True), anchor="w")
+        best = t.peak(self.events, self.account, self.playlist)
+        if best is not None:
+            c.create_text(c.bbox(mmr)[2] + px(5), px(58), text=f"peak {best}", fill=ACCENT if best == t.to_mmr(rating.value) else MUTED, font=font(10), anchor="w")
         c.create_text(px(w - 12), px(44), text=signed(delta), fill=tone(delta), font=font(20, True), anchor="e")
-        c.create_text(px(w - 12), px(61), text="last session" if self.over else "this session", fill=MUTED, font=font(10), anchor="e")
+        c.create_text(px(w - 12), px(61), text="this session", fill=MUTED, font=font(10), anchor="e")
         # Last results: wins sit high and losses low, so they read without colour too.
         recent = [m for m in self.session if m.result in SIGN][-10:]
         for i, m in enumerate(recent):
@@ -286,7 +331,7 @@ class App:
             return
         c.create_line(px(12), px(104), px(w - 12), px(104), fill=LINE)
         c.create_text(px(12), px(117), text="Opponents", fill=MUTED, font=font(11, True), anchor="w")
-        c.create_text(px(w - 12), px(117), text="ranks: Ctrl+Shift+G", fill=MUTED, font=font(10), anchor="e")
+        c.create_text(px(w - 12), px(117), text=f"ranks: {self.keys()['profiles']}", fill=MUTED, font=font(10), anchor="e")
         for i, p in enumerate(opponents):
             y = 137 + 20 * i
             won, lost = self.store.record_against(p.id) if p.profile else (0, 0)
@@ -296,6 +341,22 @@ class App:
             while name and c.bbox(item)[2] > room:
                 name = name[:-1]
                 c.itemconfigure(item, text=name + "...")
+
+    def draw_mini(self):
+        """Only the MMR and its change."""
+        c, k = self.canvas, self.ui * self.size
+        px = lambda n: round(n * k)
+        c.delete("all")
+        self.fit(px(176), px(34))
+        c.create_rectangle(0, 0, px(176) - 1, px(34) - 1, outline=LINE)
+        rating = self.ratings.get(self.playlist)
+        if self.message or self.playlist is None:
+            c.create_text(px(88), px(17), text=self.message or "Queue to see your MMR", fill=MUTED, font=(FONT, -px(11)))
+            return
+        delta = t.session_change(self.events, self.account, self.session, self.playlist)
+        c.create_text(px(10), px(17), text=t.short_name(self.playlist), fill=MUTED, font=(FONT, -px(11)), anchor="w")
+        c.create_text(px(126), px(17), text=str(t.to_mmr(rating.value)) if rating else "...", fill=TEXT, font=(FONT, -px(20), "bold"), anchor="e")
+        c.create_text(px(166), px(17), text=signed(delta), fill=tone(delta), font=(FONT, -px(14), "bold"), anchor="e")
 
     def reminder(self) -> str:
         """What the player wrote to keep in mind, short enough to stay out of the way."""
@@ -309,34 +370,35 @@ class App:
         self.offset = e.x, e.y
 
     def drag(self, e):
-        self.root.geometry(f"+{e.x_root - self.offset[0]}+{e.y_root - self.offset[1]}")
+        edges, near = self.screen(e.x_root, e.y_root), round(16 * self.ui)
+        self.move(t.snap(e.x_root - self.offset[0], self.box[0], edges.left, edges.right, near),
+                  t.snap(e.y_root - self.offset[1], self.box[1], edges.top, edges.bottom, near))
 
-    def drop(self, _):
-        self.store.set("x", self.root.winfo_x())
-        self.store.set("y", self.root.winfo_y())
+    def drop(self, _=None):
+        self.store.set("x", self.pos[0])
+        self.store.set("y", self.pos[1])
 
     def option(self, name, value):
         self.store.set(name, value)
         self.peek = None
         self.size = float(self.store.get("size", 1))
-        self.root.attributes("-alpha", self.alpha())
+        self.root.attributes("-alpha", float(self.store.get("alpha", 0.9)))
         self.compute()
-        x, width = self.root.winfo_x(), self.root.winfo_width()
         self.draw()
-        grown = self.canvas.winfo_reqwidth() - width
-        if grown and x + width / 2 > self.root.winfo_screenwidth() / 2:   # on the right: keep the right edge in place
-            self.root.geometry(f"+{x - grown}+{self.root.winfo_y()}")
-            self.store.set("x", x - grown)
 
     def menu(self, e):
         style = dict(tearoff=0, bg=PANEL, fg=TEXT, activebackground=LINE, activeforeground=TEXT, font=(FONT, 10))
         m = tk.Menu(self.root, **style)
         m.add_command(label="Dashboard", command=self.open_history)
         m.add_command(label="Notes", command=lambda: self.open_history("Notes"))
-        m.add_command(label="Start a new session", command=lambda: self.option("reset", datetime.now(timezone.utc).isoformat()))
-        m.add_command(label="Next playlist", accelerator="Ctrl+G", command=self.next_playlist)
+        m.add_command(label="Start a new session", command=self.new_session)
+        keys, mini = self.keys(), self.store.get("mini", "0") == "1"
+        m.add_command(label="Next playlist", accelerator=keys["next"], command=self.next_playlist)
+        m.add_command(label="Hide", accelerator=keys["hide"], command=lambda: self.show(False))
+        m.add_command(label="Full size" if mini else "Mini mode", command=lambda: self.option("mini", int(not mini)))
+        m.add_command(label="Change shortcuts", command=lambda: self.open_history("Shortcuts"))
         if live.read_settings(self.settings)[0]:
-            m.add_command(label="Open opponents' ranks", accelerator="Ctrl+Shift+G", command=self.open_profiles)
+            m.add_command(label="Open opponents' ranks", accelerator=keys["profiles"], command=self.open_profiles)
         else:
             m.add_command(label="Turn on live match info...", command=self.turn_on_live)
         m.add_separator()
@@ -369,9 +431,9 @@ class App:
 
 
 class Dashboard(tk.Toplevel):
-    """Four pages, each on one screen: rating, stats, teammates and notes."""
+    """Pages that each fit on one screen."""
     W, H, TABS = 980, 600, 44
-    PAGES = ("MMR", "Stats", "Teammates", "Notes")
+    PAGES = ("MMR", "Stats", "Sessions", "Teammates", "Notes", "Shortcuts")
 
     def __init__(self, app: App):
         super().__init__(app.root, bg=BG)
@@ -381,6 +443,8 @@ class Dashboard(tk.Toplevel):
         self.account, self.playlist = app.account, app.playlist
         self.page, self.only = "MMR", None   # only: playlist shown on Stats and Teammates, None for all
         self.saving = None
+        self.skip = 0                        # newer sessions left out, on Sessions
+        self.capturing, self.hint = None, ""   # action waiting for its new shortcut
         self.tabs = tk.Canvas(self, width=self.px(self.W), height=self.px(self.TABS), bg=PANEL, highlightthickness=0)
         self.tabs.pack()
         self.canvas = tk.Canvas(self, width=self.px(self.W), height=self.px(self.H), bg=BG, highlightthickness=0)
@@ -391,17 +455,20 @@ class Dashboard(tk.Toplevel):
                               font=(FONT, -self.px(17)), padx=self.px(16), pady=self.px(14), highlightthickness=0)
         self.editor.insert("1.0", app.store.get("note", ""))
         self.editor.bind("<KeyRelease>", self.typed)
-        self.bind("<Escape>", lambda _: self.destroy())
+        self.bind("<Escape>", lambda _: self.capture(None) if self.capturing else self.destroy())
+        self.bind("<KeyPress>", self.pressed)
+        self.bind("<FocusOut>", lambda e: self.capture(None) if self.capturing and e.widget is self else None)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.refresh()
 
     def destroy(self):
         self.save_note()
+        self.app.hot.paused = False
         super().destroy()
 
     def open(self, page):
-        self.page = page
-        self.refresh()
+        self.page, self.skip = page, 0
+        self.capture(None)
         if page == "Notes":
             self.editor.focus_force()
 
@@ -459,9 +526,16 @@ class Dashboard(tk.Toplevel):
             self.notes()
             return
         self.editor.place_forget()
+        if self.page == "Shortcuts":
+            self.shortcuts()
+            return
         accounts = t.accounts(a.events)
         ratings = t.current_ratings(a.events, self.account)
         matches = t.build_matches(a.events, self.account)
+        if self.page == "Sessions":
+            self.sessions(matches)
+            self.account_button(accounts, names)
+            return
         matches = [m for m in matches if m.playlist in t.RANKED + t.CASUAL]   # no extra modes here
         order = [p for p in t.main_playlists(matches) if p in ratings]
         if not order:
@@ -476,12 +550,7 @@ class Dashboard(tk.Toplevel):
             x = self.button(x, "All", chosen is None, lambda: self.show(only=None))
         for p in order:
             x = self.button(x, t.playlist_name(p), p == chosen, lambda p=p: self.show(only=p) if everything else self.show(playlist=p))
-        if len(accounts) > 1:
-            n = accounts.index(self.account)
-            other = accounts[(n + 1) % len(accounts)]
-            name = names.get(self.account, f"Account {n + 1}")[:14]
-            right = self.button(0, name, False, lambda: self.show(account=other, only=None)) - 7
-            self.canvas.move("b0", self.px(self.W - 20 - right), 0)
+        self.account_button(accounts, names)
         if everything:
             mine = [m for m in matches if chosen is None or m.playlist == chosen]
             self.stats(mine) if self.page == "Stats" else self.teammates(mine, names)
@@ -505,6 +574,87 @@ class Dashboard(tk.Toplevel):
             self.text(left + 14, 110, value, 25, color, True)
         self.chart(own, values)
         self.recent(mine, s)
+
+    def account_button(self, accounts, names):
+        if len(accounts) > 1:
+            n = accounts.index(self.account)
+            other = accounts[(n + 1) % len(accounts)]
+            name = names.get(self.account, f"Account {n + 1}")[:14]
+            right = self.button(0, name, False, lambda: self.show(account=other, only=None, skip=0)) - 7
+            self.canvas.move("b0", self.px(self.W - 20 - right), 0)
+
+    def sessions(self, matches):
+        a, now, rows = self.app, datetime.now(timezone.utc), 13
+        resets, main = a.store.resets(), t.RANKED + t.CASUAL
+        every = [s for s in reversed(t.sessions(matches, resets)) if any(m.playlist in main for m in s)]
+        x = self.button(20, "Start a new session", False, a.new_session)
+        if self.skip:
+            x = self.button(x, "Newer", False, lambda: self.show(skip=self.skip - rows))
+        if len(every) > self.skip + rows:
+            self.button(x, "Older", False, lambda: self.show(skip=self.skip + rows))
+        self.box(20, 62, 960, 580)
+        if not every:
+            self.text(self.W / 2, self.H / 2, "No session yet.", 16, MUTED, anchor="center")
+            return
+        for x, label in ((36, "Session"), (170, "From and to"), (300, "Played"), (380, "Won and lost"), (490, "Win rate"), (580, "MMR change")):
+            self.text(x, 82, label, 11, MUTED)
+        clock = lambda at: at.astimezone().strftime("%H:%M")
+        for i, session in enumerate(every[self.skip:self.skip + rows]):
+            y, first = 112 + i * 35, session[0].at
+            current = first >= t.session_start(now, resets)
+            self.canvas.create_line(*map(self.px, (36, y - 17, 944, y - 17)), fill=LINE)
+            played = [m for m in session if m.playlist in main]
+            s = t.summary(played)
+            self.text(36, y, "Now" if current else f"{first.astimezone() - timedelta(hours=t.DAY_STARTS):%a %d %b}", 14, ACCENT if current else TEXT, True)
+            self.text(170, y, f"{clock(first)} to {clock(session[-1].at)}", 12, MUTED)
+            self.text(300, y, t.duration(t.played_time(session, now)), 13)
+            self.text(380, y, f"{s['wins']} - {s['losses']}", 14, TEXT, True)
+            self.text(490, y, f"{s['rate']}%" if s["rate"] is not None else "...", 13)
+            x = 580
+            for p in main:
+                if any(m.playlist == p for m in played) and x < 880:
+                    change = t.session_change(a.events, self.account, session, p)
+                    for word, color, gap in ((t.short_name(p), MUTED, 5), (signed(change), tone(change), 16)):
+                        x = self.canvas.bbox(self.text(x, y, word, 13, color, color != MUTED))[2] / self.k + gap
+
+    # Shortcuts
+
+    def capture(self, action):
+        """Wait for the keys of this action. The current shortcuts are off meanwhile."""
+        self.capturing, self.hint = action, ""
+        self.app.hot.paused = bool(action)
+        if action:
+            self.focus_force()
+        self.refresh()
+
+    def pressed(self, e):
+        shortcut = hotkeys.combo(e.state, e.keycode) if self.capturing else None
+        if not shortcut:
+            return
+        a = self.app
+        if shortcut in [k for action, k in a.keys().items() if action != self.capturing]:
+            self.hint = f"{shortcut} is already used here"
+            self.refresh()
+            return
+        a.store.set(f"key_{self.capturing}", shortcut)
+        a.hot.keys = a.keys()
+        self.capture(None)
+        a.draw()
+
+    def shortcuts(self):
+        self.text(20, 31, "Click a shortcut, then press the new keys", 13, MUTED)
+        self.box(20, 62, 960, 62 + 56 * len(ACTIONS))
+        for i, (action, shortcut) in enumerate(self.app.keys().items()):
+            y, waiting = 90 + 56 * i, action == self.capturing
+            self.text(40, y, ACTIONS[action][0], 15)
+            self.box(700, y - 17, 940, y + 17, ACCENT if waiting else LINE, tags=action)
+            self.text(820, y, "Press the keys..." if waiting else shortcut, 14, BG if waiting else TEXT, True, "center", tags=action)
+            self.canvas.tag_bind(action, "<Button-1>", lambda _, x=action: self.capture(x))
+            self.canvas.tag_bind(action, "<Enter>", lambda _: self.canvas.configure(cursor="hand2"))
+            self.canvas.tag_bind(action, "<Leave>", lambda _: self.canvas.configure(cursor=""))
+        below = 62 + 56 * len(ACTIONS) + 24
+        self.text(20, below, self.hint or "Ctrl or Alt with a letter or a number, or a key like F5 or Home. Escape cancels.", 13, LOSS if self.hint else MUTED)
+        self.text(20, below + 24, "They work while Rocket League or the overlay is in front. If you hid the overlay, opening the app again also shows it.", 13, MUTED)
 
     def chart(self, own, values):
         self.box(20, 148, 640, 580)
@@ -714,11 +864,15 @@ class Dashboard(tk.Toplevel):
 def main():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW(None, False, "RLMMROverlay")
-    if ctypes.get_last_error() == 183:   # already running
+    already = ctypes.get_last_error() == 183
+    kernel32.CreateEventW.restype = ctypes.c_void_p
+    wake = kernel32.CreateEventW(None, False, False, "RLMMROverlayShow")
+    if already:   # show the one that runs, it may be hidden
+        kernel32.SetEvent(ctypes.c_void_p(wake))
         return
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RLMMROverlay")   # own taskbar icon, not Python's
-    App(t.log_dir(), Path(os.environ["LOCALAPPDATA"]) / "RLMMROverlay").root.mainloop()
+    App(t.log_dir(), Path(os.environ["LOCALAPPDATA"]) / "RLMMROverlay", wake).root.mainloop()
 
 
 if __name__ == "__main__":
