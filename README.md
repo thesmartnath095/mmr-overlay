@@ -17,7 +17,7 @@ The icon next to the clock (under the small arrow) works without the game: click
 | Shortcut | What it does |
 |---|---|
 | Ctrl+H | Shows or hides the overlay. If it is hidden and the game is closed, open the app again |
-| Ctrl+G | Switches between Ranked 1S, 2S, 3S and Casual (the casual mode you played last). Goes back to the one you play at the next search |
+| Ctrl+G | Switches between Ranked 1S, 2S, 3S and Casual. Goes back to the one you play at the next search |
 | Ctrl+Shift+G | Opens the opponents' public profiles (ranks and best ranks) in your browser |
 
 The overlay is a normal window: it is in Alt+Tab and the taskbar, and you can click it at any time. The mouse also moves while the game hides it, so hide the overlay if you click it by accident during a match.
@@ -59,7 +59,7 @@ Double-click the overlay. It covers Ranked 1S, 2S, 3S and Casual; the extra mode
 - **MMR**: rating curve and last matches, by playlist
 - **Stats**: wins and losses by day, win rate by time of day, score, averages in wins and in losses
 - **Sessions**: time played, won and lost, and MMR change of each session
-- **Teammates**: win rate with each regular teammate (3 matches or more). Click a name to change it
+- **Teammates**: win rate with each regular teammate (3 matches or more), from the matches where live match info told their name. Click a name to change it
 - **Opponents**: your wins and losses against each player you met, with a search. Needs live match info
 - **Notes**: what you want to remember while playing. The first 6 lines show on the overlay
 

@@ -245,7 +245,7 @@ class App:
         searched = [e for e in self.events if e.kind == "rating" and e.account == self.account]
         latest = max([*played, *searched], key=lambda e: e.at, default=None)
         pinned = self.store.get("playlist", "auto")
-        self.playlist = self.peek or (int(pinned) if pinned != "auto" else latest.playlist if latest else None)
+        self.playlist = self.peek or (t.one_casual(int(pinned)) if pinned != "auto" else latest.playlist if latest else None)
         self.clock = self.read_clock()
         self.session = [m for m in self.today if m.playlist == self.playlist]
 
@@ -324,7 +324,7 @@ class App:
             self.draw()
 
     def next_playlist(self):
-        self.peek = t.next_playlist(self.playlist, self.matches)
+        self.peek = t.next_playlist(self.playlist)
         self.compute()
         self.draw()
 
@@ -557,7 +557,7 @@ class App:
                 sub.add_command(label=("•  " if str(value) == now else "    ") + text, command=lambda v=value: self.option(name, v))
             m.add_cascade(label=label, menu=sub)
 
-        choices("Playlist", "playlist", "auto", [("Follow what I play", "auto")] + [(t.playlist_name(p), p) for p in t.main_playlists(self.matches)])
+        choices("Playlist", "playlist", "auto", [("Follow what I play", "auto")] + [(t.playlist_name(p), p) for p in t.MAIN])
         choices("Show it", "when", "between", [("Between matches", "between"), ("Always", "always")])
         choices("Size", "size", "1", [("Small", 0.8), ("Normal", 1), ("Large", 1.3)])
         choices("Opacity", "alpha", "0.9", [("60%", 0.6), ("75%", 0.75), ("90%", 0.9), ("100%", 1)])
@@ -693,19 +693,15 @@ class Dashboard(tk.Toplevel):
             self.sessions(matches)
             self.account_button(accounts, names)
             return
-        matches = [m for m in matches if m.playlist in t.RANKED + t.CASUAL]   # no extra modes here
-        order = [p for p in t.main_playlists(matches) if p in ratings]
-        if not order:
-            self.text(self.W / 2, self.H / 2, "Nothing yet. Play a match, then queue again.", 16, MUTED, anchor="center")
-            return
-        if self.playlist not in order:
-            self.playlist = order[0]
+        matches = [m for m in matches if m.playlist in t.MAIN]   # no extra modes here
+        if self.playlist not in t.MAIN:
+            self.playlist = next((p for p in t.MAIN if p in ratings), t.MAIN[0])
         everything = self.page != "MMR"
         chosen = self.only if everything else self.playlist
         x = 20
         if everything:
             x = self.button(x, "All", chosen is None, lambda: self.show(only=None))
-        for p in order:
+        for p in t.MAIN:
             x = self.button(x, t.playlist_name(p), p == chosen, lambda p=p: self.show(only=p) if everything else self.show(playlist=p))
         self.account_button(accounts, names)
         if everything:
@@ -713,15 +709,20 @@ class Dashboard(tk.Toplevel):
             self.stats(mine) if self.page == "Stats" else self.teammates(mine, names)
             return
 
-        mine = [m for m in matches if m.playlist == self.playlist and m.result != "unplayed"]
-        own = [e for e in a.events if e.kind == "rating" and e.owner == "me" and e.account == self.account and e.playlist == self.playlist]
+        number, since = t.season(a.events)
+        mine = [m for m in matches if m.playlist == self.playlist and m.result != "unplayed" and m.at >= since]
+        own = [e for e in a.events if e.kind == "rating" and e.owner == "me" and e.account == self.account and e.playlist == self.playlist and e.at >= since]
+        if not own:
+            self.text(self.W / 2, self.H / 2 - 14, f"No {t.playlist_name(self.playlist)} MMR yet in season {number}.", 16, MUTED, anchor="center")
+            self.text(self.W / 2, self.H / 2 + 14, "It appears when you start a search in this mode yourself.", 13, MUTED, anchor="center")
+            return
         values = [t.to_mmr(e.value) for e in own]
         s = t.summary(mine)
         change = values[-1] - values[0]
         tiles = [
-            ("MMR now", str(values[-1]), TEXT), ("Change recorded", signed(change), tone(change)),
-            ("Best", str(max(values)), TEXT), ("Won and lost", f"{s['wins']} - {s['losses']}", TEXT),
-            ("Win rate", f"{s['rate']}%" if s["rate"] is not None else "...", TEXT),
+            ("MMR now", str(values[-1]), TEXT), (f"Change, season {number}", signed(change), tone(change)),
+            (f"Best, season {number}", str(max(values)), TEXT), (f"Won and lost, season {number}", f"{s['wins']} - {s['losses']}", TEXT),
+            (f"Win rate, season {number}", f"{s['rate']}%" if s["rate"] is not None else "...", TEXT),
         ]
         w = (self.W - 40 - 4 * 12) / 5
         for i, (label, value, color) in enumerate(tiles):
@@ -742,7 +743,7 @@ class Dashboard(tk.Toplevel):
 
     def sessions(self, matches):
         a, now, rows = self.app, datetime.now(timezone.utc), 13
-        resets, main = a.store.resets(), t.RANKED + t.CASUAL
+        resets, main = a.store.resets(), t.MAIN
         every = [s for s in reversed(t.sessions(matches, resets)) if any(m.playlist in main for m in s)]
         x = self.button(20, "Start a new session", False, a.new_session)
         if self.skip:
@@ -922,26 +923,23 @@ class Dashboard(tk.Toplevel):
 
     def teammates(self, matches, names):
         self.panel(20, 62, 960, 580, "Win rate by teammate")
-        rows = t.by_mate(matches)
+        rows = t.by_mate(matches, names)
         alone = next((r for r in rows if r[0] is None), None)
         mates = [r for r in rows if r[0] is not None][:11]
         shown = [*mates, *([alone] if alone else [])]
         if not mates:
-            self.text(36, 566, "Teammates appear after 3 matches together.", 11, MUTED)
+            self.text(36, 566, "Teammates appear after 3 matches together, with live match info on.", 11, MUTED)
         x1, x2 = 250, 760
         half = (x1 + x2) / 2
         bottom = 100 + len(shown) * 38
         self.canvas.create_line(*map(self.px, (half, 92, half, bottom)), fill=MUTED, dash=(6, 4))
         self.text(half, 84, "50%", 11, MUTED, anchor="center")
-        number = 0
         for i, (mate, w, l) in enumerate(shown):
             y, rate = 116 + i * 38, w / (w + l)
             if mate is None:
                 self.text(36, y, "Everyone else", 14, MUTED)
             else:
-                if mate not in names:
-                    number += 1
-                name = names.get(mate, f"Friend {number}")
+                name = names[mate]
                 item = self.text(36, y, name if len(name) <= 22 else name[:21] + "...", 14, TEXT, True, tags=f"m{mate}")
                 self.canvas.tag_bind(f"m{mate}", "<Button-1>", lambda _, p=mate, n=name: self.rename(p, n))
                 self.canvas.tag_bind(f"m{mate}", "<Enter>", lambda _: self.canvas.configure(cursor="hand2"))

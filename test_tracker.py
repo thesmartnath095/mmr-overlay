@@ -135,9 +135,10 @@ class Teammates(unittest.TestCase):
     def test_results_and_names(self):
         at = datetime(2026, 12, 18, tzinfo=timezone.utc)
         M = lambda r, *mates, **k: t.Match(at, 11, result=r, mates=mates, **k)
-        rows = t.by_mate([M("win", "a"), M("loss", "a", "b"), M("win", "a"), M("win"), M("pending", "b")], least=1)
+        rows = t.by_mate([M("win", "a"), M("loss", "a", "b"), M("win", "a"), M("win"), M("pending", "b")], "ab", least=1)
         self.assertEqual(rows, [("a", 2, 1), ("b", 0, 1), (None, 1, 0)])
-        self.assertEqual(t.by_mate([M("win", "a"), M("loss", "a", "b"), M("win", "a"), M("loss", "b")]), [("a", 2, 1), (None, 0, 1)])
+        self.assertEqual(t.by_mate([M("win", "a"), M("loss", "a", "b"), M("win", "a"), M("loss", "b")], "ab"), [("a", 2, 1), (None, 0, 1)])
+        self.assertEqual(t.by_mate([M("win", "a"), M("loss", "a", "b"), M("win", "a")], ""), [(None, 2, 1)])   # no name: not listed
         s = t.Store(":memory:")
         s.name("a", "Zed"); s.name("a", "Bro", given=True); s.name("a", "Zed2")
         self.assertEqual(s.names(), {"a": "Bro"})
@@ -302,14 +303,28 @@ class Overlay(unittest.TestCase):
     AT = datetime(2026, 12, 18, tzinfo=timezone.utc)
 
     def test_next_playlist(self):
-        played = [t.Match(self.AT, p) for p in (2, 3, 28)]
         seen, p = [], 28
         for _ in range(5):
-            p = t.next_playlist(p, played)
+            p = t.next_playlist(p)
             seen.append(p)
-        self.assertEqual(seen, [10, 11, 13, 3, 10])
-        self.assertEqual(t.next_playlist(13, []), 2)
-        self.assertEqual(t.next_playlist(None, []), 10)
+        self.assertEqual(seen, [10, 11, 13, 2, 10])
+        self.assertEqual(t.next_playlist(None), 10)
+
+    def test_casual_is_one_mode(self):
+        s = t.Store(":memory:")
+        s.add(Log().search(1000, 1).join(1).end().search(1010, 3).join(4).end().search(1000, 13).events())
+        self.assertEqual({e.playlist for e in s.events() if e.playlist}, {2, 13})
+        self.assertEqual({t.playlist_name(p) for p in t.CASUAL}, {"Casual"})
+
+    def test_season(self):
+        banner = "DevOnline: WebRequest_X_27 SEND: https://x/ChallengeBanners/Season{}_ChallengeDashboard_A.png"
+        ev = Log().add(banner.format(25)).search(1000).events()
+        self.assertEqual(t.season(ev), t.SEASON)
+        ev = Log().search(1000).add(banner.format(26)).search(1000).add(banner.format(26)).events()
+        number, since = t.season(ev)
+        self.assertEqual((number, since), (26, ev[1].at))
+        self.assertEqual(t.accounts(ev), [t.tag(ME_ID)])
+        self.assertEqual(len(t.build_matches(ev, t.tag(ME_ID))), 0)
 
     def test_one_session_a_day_and_by_hand(self):
         local = lambda d, h: datetime(2026, 12, d, h).astimezone(timezone.utc)

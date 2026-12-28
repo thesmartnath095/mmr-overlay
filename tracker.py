@@ -16,11 +16,13 @@ from pathlib import Path
 from statistics import median
 
 PLAYLISTS = {
-    1: "Casual 1S", 2: "Casual 2S", 3: "Casual 3S", 4: "Casual 4S", 6: "Private match",
+    1: "Casual", 2: "Casual", 3: "Casual", 4: "Casual", 6: "Private match",
     10: "Ranked 1S", 11: "Ranked 2S", 13: "Ranked 3S", 22: "Tournament",
     27: "Hoops", 28: "Rumble", 29: "Dropshot", 30: "Snow Day", 34: "Tournament",
 }
-RANKED, CASUAL = (10, 11, 13), (2, 3, 1, 4)
+RANKED, CASUAL = (10, 11, 13), (2, 3, 1, 4)   # casual counts as one mode, under its first number
+# Season 25 began on this date. Later ones: the first time the game's log shows the new season's banner.
+SEASON = (25, datetime(2026, 12, 14, 17, tzinfo=timezone.utc))
 NOT_COUNTED = {6}  # private matches have no rating and no matchmaking result
 DAY_STARTS = 6  # o'clock: playing past midnight stays in the same session
 # Playing time: between two matches a longer break than this is not counted, nor much after the last one.
@@ -41,6 +43,7 @@ MEMBER = re.compile(r"Party: (?:HandleLobbyMemberStatusUpdate|HandleLobbyReceive
 PARTY_RESET = re.compile(r"Party: (?:HandleJoinLobby|HandleLobbyDestroyed)|HandleLobbyMemberStatusUpdate .*Status=(?:Left|Disconnected)")
 LOGIN = re.compile(r"HandleLocalPlayerLoginStatusChanged PlayerName=(.+?) PlayerID=(\w+\|\w+)")
 AWAY = re.compile(r"DevNet: Browse: (?!JoinGameTransition)[A-Za-z]\w*(?:\?|$)")   # menu or freeplay; a match has an IP address
+BANNER = re.compile(r"/Season(\d+)_ChallengeDashboard")
 OPENED = re.compile(r"Log file open, (\d\d)/(\d\d)/(\d{4}) (\d\d):(\d\d):(\d\d)")
 
 
@@ -60,7 +63,7 @@ def to_mmr(raw: float) -> int:
 
 @dataclass
 class Event:
-    kind: str          # "rating", "join", "end" or "result" (told by the live feed: value 1 or -1)
+    kind: str          # "rating", "join", "end", "season" (value: its number) or "result" (told by the live feed: value 1 or -1)
     at: datetime       # UTC
     playlist: int | None = None
     value: float | None = None   # rating: raw skill, end: score
@@ -146,6 +149,9 @@ class LogParser:
                 return Event("rating", at, playlist, raw, owner, key=f"r{at:%Y%m%d%H%M%S}-{playlist}")
         elif self.start is None:
             return None
+        elif (m := BANNER.search(line)) and int(m[1]) > SEASON[0]:
+            at = self.start + offset
+            return Event("season", at, value=int(m[1]), key=f"s{m[1]}-{at:%Y%m%d}")
         elif m := JOIN.search(line):
             self.match, self.playing = m[2], int(m[1]) not in NOT_COUNTED
             mates = sorted(tag(p) for p in self.party - {self.me})
@@ -191,7 +197,7 @@ class Store:
 
     def events(self) -> list[Event]:
         rows = self.db.execute("select kind, at, playlist, value, owner, account, key from events order by at, kind desc")
-        return [Event(k, datetime.fromisoformat(a), p, v, o, acc, key) for k, a, p, v, o, acc, key in rows]
+        return [Event(k, datetime.fromisoformat(a), one_casual(p), v, o, acc, key) for k, a, p, v, o, acc, key in rows]
 
     def meet(self, match: str, players: list[tuple[str, bool]], won: bool, at: datetime | None = None):
         self.db.executemany("insert or ignore into met (match, player, opponent, won, at) values (?,?,?,?,?)",
@@ -307,7 +313,14 @@ class Match:
 
 def accounts(events: list[Event]) -> list[str]:
     """Own accounts, most recently used first."""
-    return list(dict.fromkeys(e.account for e in reversed(events)))
+    return list(dict.fromkeys(e.account for e in reversed(events) if e.kind != "season"))
+
+
+def season(events: list[Event]) -> tuple[int, datetime]:
+    """Number and start of the current season."""
+    seen = [(int(e.value), e.at) for e in events if e.kind == "season"]
+    number = max((n for n, _ in seen), default=0)
+    return (number, min(at for n, at in seen if n == number)) if number > SEASON[0] else SEASON
 
 
 def build_matches(events: list[Event], account: str) -> list[Match]:
@@ -486,16 +499,19 @@ def snap(pos: int, size: int, low: int, high: int, near: int) -> int:
     return low if abs(pos - low) <= near else high - size if abs(pos + size - high) <= near else pos
 
 
-def main_playlists(matches: list[Match]) -> list[int]:
-    """The ones offered everywhere: ranked 1S, 2S, 3S, then the casual mode played last."""
-    return [*RANKED, next((m.playlist for m in reversed(matches) if m.playlist in CASUAL), CASUAL[0])]
+# The ones offered everywhere.
+MAIN = (*RANKED, CASUAL[0])
 
 
-def next_playlist(current: int | None, matches: list[Match]) -> int:
+def one_casual(playlist: int | None) -> int | None:
+    return CASUAL[0] if playlist in CASUAL else playlist
+
+
+def next_playlist(current: int | None) -> int:
     """Ctrl+G. From any other mode it starts again at the first."""
     if current not in RANKED:
         return RANKED[0]
-    return main_playlists(matches)[RANKED.index(current) + 1]
+    return MAIN[RANKED.index(current) + 1]
 
 
 def summary(matches: list[Match]) -> dict:
@@ -548,16 +564,16 @@ def by_hour(matches: list[Match], step=3) -> list[tuple[int, int, int]]:
     return [(i * step, w, l) for i, (w, l) in enumerate(out)]
 
 
-def by_mate(matches: list[Match], least=3) -> list[tuple[str | None, int, int]]:
+def by_mate(matches: list[Match], known, least=3) -> list[tuple[str | None, int, int]]:
     """
     Wins and losses with each regular teammate, most played first. None: matches without one
-    (alone, or with players met fewer than `least` times).
+    (alone, or with players without a name in `known`, or met fewer than `least` times).
     """
     out: dict[str | None, list[int]] = {}
     met = Counter(mate for m in matches if m.result in ("win", "loss") for mate in m.mates)
     for m in matches:
         if m.result in ("win", "loss"):
-            for mate in [mate for mate in m.mates if met[mate] >= least] or (None,):
+            for mate in [mate for mate in m.mates if mate in known and met[mate] >= least] or (None,):
                 out.setdefault(mate, [0, 0])[m.result == "loss"] += 1
     return sorted(((k, w, l) for k, (w, l) in out.items()), key=lambda r: -(r[1] + r[2]))
 
