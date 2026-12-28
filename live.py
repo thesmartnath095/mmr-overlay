@@ -68,6 +68,7 @@ class LiveMatch:
 
     def clear(self):
         self.guid, self.players, self.ended, self.stats = "", {}, False, {}
+        self.started, self.clock, self.since = False, None, time.monotonic()   # started: past the first kickoff
         self.board, self.left = None, False   # board: winning team if the match stopped now. left: gone from the match
 
     @property
@@ -99,7 +100,13 @@ class LiveMatch:
         if guid != self.guid:
             self.clear()
             self.guid = guid
+        if event in ("RoundStarted", "ClockUpdatedSeconds", "GoalScored"):
+            self.started = True
         if event == "UpdateState" and not self.ended:
+            clock = (data.get("Game") or {}).get("TimeSeconds")
+            if self.clock is not None and clock != self.clock:
+                self.started = True
+            self.clock = clock
             changed, self.board = False, self.decided(data.get("Game"))
             for p in data.get("Players") or []:
                 pid, team = "|".join(str(p.get("PrimaryId", "")).split("|")[:2]), p.get("TeamNum")

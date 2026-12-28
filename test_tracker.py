@@ -1,4 +1,5 @@
 """python -m unittest"""
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -215,6 +216,39 @@ class Live(unittest.TestCase):
             s.meet("G1", [("Epic|zz", True), ("Steam|1", False)], True)
         s.meet("G2", [("Epic|zz", True)], False)
         self.assertEqual([s.record_against("Epic|zz"), s.record_against("Steam|1")], [(1, 1), (0, 0)])
+
+    def test_opponents_page(self):
+        s, at = t.Store(":memory:"), datetime(2026, 12, 20, tzinfo=timezone.utc)
+        for i, won in enumerate((True, True, False)):
+            s.meet(f"G{i}", [("Epic|zz", True), ("Epic|mate", False)], won, at + timedelta(days=i))
+        s.meet("G9", [("Epic|once", True)], False, at)
+        s.meet("G8", [("Epic|noname", True)], False)
+        for player, name in (("Epic|zz", "Zed"), ("Epic|once", "Once"), ("Epic|mate", "Mate")):
+            s.name(t.tag(player), name)
+        self.assertEqual(s.opponents(), [("Zed", 2, 1, at + timedelta(days=2)), ("Once", 0, 1, at)])
+        self.assertEqual([r[0] for r in s.opponents("ZE")], ["Zed"])
+
+    def test_old_history_gets_the_date_column(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = sqlite3.connect(Path(d) / "h.db")
+            db.execute("create table met (match text, player text, opponent int, won int, primary key (match, player))")
+            db.execute("insert into met values ('G', ?, 1, 1)", (t.tag("Epic|zz"),))
+            db.commit(); db.close()
+            s = t.Store(Path(d) / "h.db")
+            self.assertEqual(s.record_against("Epic|zz"), (1, 0))
+            s.name(t.tag("Epic|zz"), "Zed")
+            self.assertEqual(s.opponents(), [("Zed", 1, 0, None)])
+            s.db.close()
+
+    def test_started_at_the_kickoff(self):
+        m = live.LiveMatch()
+        for seconds, expected in ((300, False), (300, False), (299, True)):
+            m.feed(self.game(0, 0, seconds), self.ME)
+            self.assertEqual(m.started, expected)
+        m.feed({"Event": "CountdownBegin", "Data": {"MatchGuid": "G2"}}, self.ME)
+        self.assertFalse(m.started)
+        m.feed({"Event": "RoundStarted", "Data": {"MatchGuid": "G2"}}, self.ME)
+        self.assertTrue(m.started)
 
     def test_turning_on_changes_one_number(self):
         with tempfile.TemporaryDirectory() as d:

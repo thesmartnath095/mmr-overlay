@@ -16,8 +16,8 @@ from pathlib import Path
 from statistics import median
 
 PLAYLISTS = {
-    1: "Casual 1v1", 2: "Casual 2v2", 3: "Casual 3v3", 4: "Casual 4v4", 6: "Private match",
-    10: "Ranked 1v1", 11: "Ranked 2v2", 13: "Ranked 3v3", 22: "Tournament",
+    1: "Casual 1S", 2: "Casual 2S", 3: "Casual 3S", 4: "Casual 4S", 6: "Private match",
+    10: "Ranked 1S", 11: "Ranked 2S", 13: "Ranked 3S", 22: "Tournament",
     27: "Hoops", 28: "Rumble", 29: "Dropshot", 30: "Snow Day", 34: "Tournament",
 }
 RANKED, CASUAL = (10, 11, 13), (2, 3, 1, 4)
@@ -167,9 +167,11 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.execute("create table if not exists events (key text primary key, kind text, at text, playlist int, value real, owner text, account text)")
-        # Players met, as hashes: enough to say "met before", without keeping a list of people.
+        # Players met, as hashes. Their names are in `names`, on this PC only.
         self.db.execute("create table if not exists met (match text, player text, opponent int, won int, primary key (match, player))")
-        # Own numbers of a match, from the live feed, as JSON. Names: own accounts and teammates only.
+        if "at" not in [c[1] for c in self.db.execute("pragma table_info(met)")]:   # before 1.2
+            self.db.execute("alter table met add column at text")
+        # Own numbers of a match, from the live feed, as JSON.
         self.db.execute("create table if not exists stats (match text primary key, data text)")
         self.db.execute("create table if not exists names (player text primary key, name text, given int default 0)")
         self.db.execute("create table if not exists meta (name text primary key, value text)")
@@ -191,14 +193,22 @@ class Store:
         rows = self.db.execute("select kind, at, playlist, value, owner, account, key from events order by at, kind desc")
         return [Event(k, datetime.fromisoformat(a), p, v, o, acc, key) for k, a, p, v, o, acc, key in rows]
 
-    def meet(self, match: str, players: list[tuple[str, bool]], won: bool):
-        self.db.executemany("insert or ignore into met values (?,?,?,?)", [(match, tag(p), int(opp), int(won)) for p, opp in players])
+    def meet(self, match: str, players: list[tuple[str, bool]], won: bool, at: datetime | None = None):
+        self.db.executemany("insert or ignore into met (match, player, opponent, won, at) values (?,?,?,?,?)",
+                            [(match, tag(p), int(opp), int(won), at and at.isoformat()) for p, opp in players])
         self.db.commit()
 
     def record_against(self, player: str) -> tuple[int, int]:
         """Own wins and losses against this player."""
         won, total = self.db.execute("select coalesce(sum(won), 0), count(*) from met where player = ? and opponent = 1", (tag(player),)).fetchone()
         return won, total - won
+
+    def opponents(self, search="") -> list[tuple[str, int, int, datetime | None]]:
+        """(name, own wins, own losses, last time) for each named opponent, most met first."""
+        rows = self.db.execute("select name, sum(won), count(*), max(at) from met join names using (player) where opponent = 1 "
+                               "group by player order by count(*) desc, max(at) desc, name")
+        return [(name, won, total - won, datetime.fromisoformat(at) if at else None)
+                for name, won, total, at in rows if search.casefold() in name.casefold()]
 
     def save_stats(self, match: str, stats: dict):
         self.db.execute("insert or replace into stats values (?,?)", (match, json.dumps(stats)))
@@ -477,7 +487,7 @@ def snap(pos: int, size: int, low: int, high: int, near: int) -> int:
 
 
 def main_playlists(matches: list[Match]) -> list[int]:
-    """The ones offered everywhere: ranked 1v1, 2v2, 3v3, then the casual mode played last."""
+    """The ones offered everywhere: ranked 1S, 2S, 3S, then the casual mode played last."""
     return [*RANKED, next((m.playlist for m in reversed(matches) if m.playlist in CASUAL), CASUAL[0])]
 
 

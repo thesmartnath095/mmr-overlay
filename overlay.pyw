@@ -9,6 +9,7 @@ import os
 import queue
 import subprocess
 import sys
+import time
 import tkinter as tk
 import webbrowser
 import winreg
@@ -22,6 +23,7 @@ import live
 import tracker as t
 
 POLL_MS = 2000
+INTRO = 20   # seconds at most to show who was met before, ahead of the kickoff
 ACTIONS = {   # what a shortcut can do, and its default
     "hide": ("Show or hide the overlay", "Ctrl+H"),
     "next": ("Next playlist", "Ctrl+G"),
@@ -31,6 +33,7 @@ BG, PANEL, LINE = "#0f1424", "#182038", "#2a3556"
 TEXT, MUTED, WIN, LOSS, ACCENT = "#f2f5ff", "#97a3c6", "#4ade80", "#fb7185", "#7cc4ff"
 FONT = "Segoe UI"
 BAR = "#3987e5"
+FIRE = "#ff9a3c"
 ICON = Path(__file__).with_name("icon.ico")
 SIGN = {"win": WIN, "loss": LOSS}
 
@@ -79,9 +82,11 @@ class App:
         self.game, self.waiting = hotkeys.game_open(), quiet   # waiting: stay hidden until the game opens
         self.by_hand = None     # what Ctrl+H asked for, until the next match starts or ends
         self.moment = None
+        self.met, self.met_in = [], ""   # opponents met before: (name, wins, losses), and in which match
         self.pos, self.box = None, (0, 0)
         self.live = live.LiveMatch()
         self.settings = live.settings_file(folder)
+        self.feed_on = live.read_settings(self.settings)[0]
         self.inbox = queue.SimpleQueue()
 
         user32 = self.user32 = ctypes.WinDLL("user32")
@@ -156,7 +161,13 @@ class App:
 
     def playing(self):
         """In a match right now? The live feed knows at once, the log a little later."""
-        return self.live.playing if live.read_settings(self.settings)[0] else self.watcher.parser.playing
+        if not self.feed_on:
+            return self.watcher.parser.playing
+        return self.live.playing and not self.intro()
+
+    def intro(self):
+        """Before the first kickoff, against someone met before."""
+        return bool(self.met) and self.live.playing and not self.live.started and time.monotonic() - self.live.since < INTRO
 
     def wanted(self):
         if self.by_hand is not None:
@@ -167,11 +178,12 @@ class App:
 
     def arrange(self):
         """Show between matches, hide during them. Ctrl+H holds until the next match starts or ends."""
-        moment = self.game, self.playing()
+        moment = self.game, self.playing(), self.live.playing
         if moment != self.moment:
             if self.moment and self.store.get("when", "between") != "always":
                 self.by_hand = None
             self.moment = moment
+            self.draw()
         if self.game:
             self.waiting = True   # once the game closes, wait for the next time
         if self.wanted() != self.shown and not self.menu_open:
@@ -239,6 +251,7 @@ class App:
             new = self.watcher.poll()
             self.save_names()
             self.game = hotkeys.game_open()
+            self.feed_on = live.read_settings(self.settings)[0]
             self.arrange()
             if self.store.add(new):
                 if any(e.kind in ("rating", "join") for e in new):
@@ -304,9 +317,14 @@ class App:
     def on_live(self, message):
         me = self.watcher.parser.me
         change = self.live.feed(message, me)
+        if self.live.guid != self.met_in:
+            self.met, self.met_in = [], self.live.guid
         if change in ("win", "loss"):
             won = change == "win"
-            self.store.meet(self.live.guid, [(p.id, opp) for opp in (True, False) for p in self.live.side(me, opp) if p.profile], won)
+            self.store.meet(self.live.guid, [(p.id, opp) for opp in (True, False) for p in self.live.side(me, opp) if p.profile], won, datetime.now(timezone.utc))
+            for p in self.live.side(me, True):
+                if p.profile:
+                    self.store.name(t.tag(p.id), p.name)
             self.store.add(self.watcher.poll())
             joins = [e for e in self.store.events() if e.kind == "join" and e.account == t.tag(me)]
             now = datetime.now(timezone.utc)
@@ -325,8 +343,9 @@ class App:
                 self.live.clear()
             self.update()
         elif change:
+            self.met = [(p.name, *record) for p in self.live.side(me, True)[:4] if p.profile and any(record := self.store.record_against(p.id))]
             self.draw()
-        if self.moment and self.live.playing != self.moment[1]:
+        if self.moment and (self.playing(), self.live.playing) != self.moment[1:]:
             self.arrange()
 
     def turn_on_live(self):
@@ -386,7 +405,7 @@ class App:
         for i, m in enumerate(recent):
             top = 78 if m.result == "win" else 86
             c.create_rectangle(px(12 + i * 11), px(top), px(20 + i * 11), px(top + 9), fill=SIGN[m.result], width=0)
-        note = self.message or ("result at next search" if s["pending"] else f"{s['streak']} {s['streak_kind']} streak" if s["streak"] >= 2 else about)
+        note = self.message or ("result at next search" if s["pending"] else f"{s['streak']}{'W' if s['streak_kind'] == 'win' else 'L'} streak" if s["streak"] >= 2 else about)
         c.create_text(px(w - 12), px(87), text=note, fill=MUTED, font=font(10), anchor="e")
         if not opponents:
             return
@@ -438,15 +457,29 @@ class App:
             if s["wins"] + s["losses"]:
                 put(f"{s['wins']}W", WIN, 12, 4)
                 put(f"{s['losses']}L", LOSS, 12, 9)
-            if s["streak"] >= 2:
-                x += px(5)
-                item = put(f"{s['streak']} {'wins' if s['streak_kind'] == 'win' else 'losses'} in a row", BG, 11, 5)
-                left, _, right, _ = c.bbox(item)
-                c.tag_lower(c.create_rectangle(left - px(5), px(7), right + px(5), px(25), fill=SIGN[s["streak_kind"]], width=0), item)
-                x += px(4)
+            if s["streak"] >= 2 and s["streak_kind"] == "win":
+                self.flame(x, px(7), px(13), px(17))
+                x += px(16)
+                put(f"{s['streak']}W", FIRE, 13, 6)
+            elif s["streak"] >= 2:
+                put(f"{s['streak']}L streak", MUTED, 12, 6, False)
         w = x + px(4)
+        if self.intro():
+            for name, won, lost in self.met:
+                x, mid, high = px(11), high + px(8), high + px(20)
+                put("vs", MUTED, 11, 5, False)
+                put(name if len(name) <= 18 else name[:17] + "...", TEXT, 12, 9)
+                put(f"{won}W", WIN, 12, 4)
+                put(f"{lost}L", LOSS, 12, 9)
+                w = max(w, x)
         self.fit(w, high)
         c.create_rectangle(0, 0, w - 1, high - 1, outline=LINE)
+
+    def flame(self, x, y, w, h):
+        """Drawn, because Tk shows the emoji without its colours."""
+        for color, size, shape in ((FIRE, 1, ((50, 0), (60, 24), (88, 48), (92, 72), (74, 96), (50, 100), (26, 96), (8, 72), (14, 44), (30, 52), (34, 22))),
+                                   ("#ffd75e", 1, ((52, 46), (66, 66), (68, 82), (50, 96), (34, 84), (36, 68)))):
+            self.canvas.create_polygon([(x + px * w / 100, y + py * h / 100) for px, py in shape], fill=color, smooth=True)
 
     def reminder(self) -> str:
         """What the player wrote to keep in mind, short enough to stay out of the way."""
@@ -528,7 +561,7 @@ class App:
 class Dashboard(tk.Toplevel):
     """Pages that each fit on one screen."""
     W, H, TABS = 980, 600, 44
-    PAGES = ("MMR", "Stats", "Sessions", "Teammates", "Notes", "Shortcuts")
+    PAGES = ("MMR", "Stats", "Sessions", "Teammates", "Opponents", "Notes", "Shortcuts")
 
     def __init__(self, app: App):
         super().__init__(app.root, bg=BG)
@@ -550,6 +583,8 @@ class Dashboard(tk.Toplevel):
                               font=(FONT, -self.px(17)), padx=self.px(16), pady=self.px(14), highlightthickness=0)
         self.editor.insert("1.0", app.store.get("note", ""))
         self.editor.bind("<KeyRelease>", self.typed)
+        self.search = tk.Entry(self.canvas, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, -self.px(15)), highlightthickness=0)
+        self.search.bind("<KeyRelease>", lambda _: self.refresh())
         self.bind("<Escape>", lambda _: self.capture(None) if self.capturing else self.destroy())
         self.bind("<KeyPress>", self.pressed)
         self.bind("<FocusOut>", lambda e: self.capture(None) if self.capturing and e.widget is self else None)
@@ -618,9 +653,14 @@ class Dashboard(tk.Toplevel):
         names = a.store.names()
         self.draw_tabs(names)
         if self.page == "Notes":
+            self.search.place_forget()
             self.notes()
             return
         self.editor.place_forget()
+        if self.page == "Opponents":
+            self.opponents()
+            return
+        self.search.place_forget()
         if self.page == "Shortcuts":
             self.shortcuts()
             return
@@ -889,6 +929,32 @@ class Dashboard(tk.Toplevel):
             self.text(940, y, f"{w} won, {l} lost", 13, MUTED, anchor="e")
         if mates:
             self.text(36, 566, "Click a name to change it.", 11, MUTED)
+
+    def opponents(self):
+        """Own record against each player met, two columns, most met first."""
+        self.text(20, 31, "Search", 13, MUTED, True)
+        self.search.place(x=self.px(80), y=self.px(16), width=self.px(260), height=self.px(30))
+        rows, high = self.app.store.opponents(self.search.get().strip()), 13
+        self.text(self.W - 20, 31, f"{len(rows)} player{'s' if len(rows) != 1 else ''}", 12, MUTED, anchor="e")
+        self.box(20, 62, 960, 580)
+        if not rows:
+            on = live.read_settings(self.app.settings)[0]
+            self.text(self.W / 2, self.H / 2, "Nobody by that name." if self.search.get().strip() else "Opponents appear after your next match." if on
+                      else "Turn on live match info to see who you play against.", 16, MUTED, anchor="center")
+            return
+        for side in range(2 if len(rows) > high else 1):
+            x = 36 + side * 470
+            self.text(x, 82, "Opponent", 12, MUTED, True)
+            self.text(x + 290, 82, "Won / lost", 12, MUTED, True, "e")
+            self.text(x + 430, 82, "Last met", 12, MUTED, True, "e")
+        for i, (name, won, lost, at) in enumerate(rows[:2 * high]):
+            x, y = 36 + i // high * 470, 112 + i % high * 35
+            self.text(x, y, name if len(name) <= 22 else name[:21] + "...", 14, TEXT, True)
+            self.text(x + 252, y, f"{won}W", 14, WIN, True, "e")
+            self.text(x + 290, y, f"{lost}L", 14, LOSS, True, "e")
+            self.text(x + 430, y, f"{at.astimezone():%d %b, %H:%M}" if at else "", 12, MUTED, anchor="e")
+        if len(rows) > 2 * high:
+            self.text(36, 568, f"The {2 * high} players you met the most. Search to find the others.", 11, MUTED)
 
     def rename(self, player, name):
         new = simpledialog.askstring("Teammate", "Name:", initialvalue=name, parent=self)

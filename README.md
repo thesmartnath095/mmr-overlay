@@ -15,7 +15,7 @@ It hides when a match starts and comes back when it ends. Right-click > **Show i
 | Shortcut | What it does |
 |---|---|
 | Ctrl+H | Shows or hides the overlay. If it is hidden and the game is closed, open the app again |
-| Ctrl+G | Switches between Ranked 1v1, 2v2, 3v3 and Casual (the casual mode you played last). Goes back to the one you play at the next search |
+| Ctrl+G | Switches between Ranked 1S, 2S, 3S and Casual (the casual mode you played last). Goes back to the one you play at the next search |
 | Ctrl+Shift+G | Opens the opponents' public profiles (ranks and best ranks) in your browser |
 
 The overlay is a normal window: it is in Alt+Tab and the taskbar, and you can click it at any time. The mouse also moves while the game hides it, so hide the overlay if you click it by accident during a match.
@@ -40,7 +40,7 @@ The small time next to the playlist is how long you have played in this session.
 
 Rocket League writes plain text logs in `Documents\My Games\Rocket League\TAGame\Logs`. When you search for a match, the log contains your current rating. The overlay reads that file every 2 seconds.
 
-It does not attach to the game, read its memory, inject anything or send inputs. The only setting it can change is the optional one below, when you ask. History is saved in `%LOCALAPPDATA%\RLMMROverlay`, because the game deletes its old logs. Player ids are stored only as a short hash.
+It does not attach to the game, read its memory, inject anything or send inputs. The only setting it can change is the optional one below, when you ask. History is saved in `%LOCALAPPDATA%\RLMMROverlay`, because the game deletes its old logs. Player ids are stored only as a short hash. The names of your teammates and opponents are stored with your history, on your PC only.
 
 ## Estimated MMR
 
@@ -52,12 +52,13 @@ The game logs your MMR only when **your** PC starts a search. It logs nothing af
 
 ## Dashboard
 
-Double-click the overlay. It covers Ranked 1v1, 2v2, 3v3 and Casual; the extra modes (Hoops, Rumble...) are left out. Pages:
+Double-click the overlay. It covers Ranked 1S, 2S, 3S and Casual; the extra modes (Hoops, Rumble...) are left out. Pages:
 
 - **MMR**: rating curve and last matches, by playlist
 - **Stats**: wins and losses by day, win rate by time of day, score, averages in wins and in losses
 - **Sessions**: time played, won and lost, and MMR change of each session
 - **Teammates**: win rate with each regular teammate (3 matches or more). Click a name to change it
+- **Opponents**: your wins and losses against each player you met, with a search. Needs live match info
 - **Notes**: what you want to remember while playing. The first 6 lines show on the overlay
 
 Party friends are read from the logs. Their names are filled in by live match info, or type them.
@@ -69,7 +70,7 @@ Right-click > **Turn on live match info**, with the game closed. This turns on R
 You then get:
 
 - the names of your opponents, in ranked and casual
-- your record against players you met before
+- your record against players you met before, on the overlay for a few seconds before the kickoff
 - the win or loss as soon as the match ends, even if you leave at once
 - the overlay hiding and showing at the right moment. Without it, the log tells, up to a minute late
 - your goals, assists, saves, shots and demos, and the names of your teammates
