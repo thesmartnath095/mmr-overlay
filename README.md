@@ -12,6 +12,8 @@ It shows one line: MMR, change over the session, wins and losses, streak. Right-
 
 It hides when a match starts and comes back when it ends. Right-click > **Show it** > **Always** to keep it during matches. Ctrl+H still shows or hides it, until the next match starts or ends. When the game closes, the overlay hides and waits for the next time.
 
+The icon next to the clock (under the small arrow) works without the game: click it to show or hide the overlay, right-click for the dashboard, **Start with Windows** and **Quit**.
+
 | Shortcut | What it does |
 |---|---|
 | Ctrl+H | Shows or hides the overlay. If it is hidden and the game is closed, open the app again |
@@ -97,6 +99,7 @@ A game update can turn the setting off again.
 | `live.py` | Opponents and results from the official Stats API |
 | `icon.ico` | Logo of the desktop shortcut and the dashboard |
 | `hotkeys.py` | The shortcuts |
+| `tray.py` | The icon next to the clock |
 | `test_tracker.py` | Tests: `python -m unittest` |
 | `build.bat` | Builds the `.exe` with PyInstaller |
 | `check.py` | Prints what the tracker finds in your logs |

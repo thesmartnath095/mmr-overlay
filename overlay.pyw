@@ -21,6 +21,7 @@ from tkinter import messagebox, simpledialog
 import hotkeys
 import live
 import tracker as t
+import tray
 
 POLL_MS = 2000
 INTRO = 20   # seconds at most to show who was met before, ahead of the kickoff
@@ -80,6 +81,7 @@ class App:
         self.menu_open = False
         self.shown, self.wake = True, wake   # wake: set when the app is opened a second time
         self.game, self.waiting = hotkeys.game_open(), quiet   # waiting: stay hidden until the game opens
+        self.closed = False
         self.by_hand = None     # what Ctrl+H asked for, until the next match starts or ends
         self.moment = None
         self.met, self.met_in = [], ""   # opponents met before: (name, wins, losses), and in which match
@@ -133,6 +135,18 @@ class App:
         live.LiveFeed(self.settings, self.inbox).start()
         self.hot = hotkeys.Hotkeys(self.keys(), self.inbox)
         self.hot.start()
+        self.tray = tray.Tray(ICON, "RL MMR overlay", self.tray_items, self.inbox)
+        self.tray.start()
+
+    def tray_items(self):
+        """Read from the tray's thread: nothing here may touch Tk or the history."""
+        return [("hide", "Hide the overlay" if self.shown else "Show the overlay", False), ("dashboard", "Dashboard", False), None,
+                ("startup", "Start with Windows", starts_with_windows()), None, ("quit", "Quit", False)]
+
+    def quit(self):
+        self.closed = True
+        self.tray.close()
+        self.root.destroy()
 
     def keys(self):
         return {action: self.store.get(f"key_{action}", default) for action, (_, default) in ACTIONS.items()}
@@ -284,12 +298,20 @@ class App:
                     self.say(f"{what} is used by another app")
                 elif what == "hide":
                     self.by_shortcut(not self.shown)
+                elif what == "dashboard":
+                    self.open_history()
+                elif what == "startup":
+                    start_with_windows(not starts_with_windows())
+                elif what == "quit":
+                    self.quit()
+                    return
                 elif what == "next":
                     self.next_playlist()
                 else:
                     self.open_profiles()
         finally:
-            self.root.after(100, self.listen)
+            if not self.closed:
+                self.root.after(100, self.listen)
 
     def say(self, text):
         self.message = text
@@ -542,7 +564,7 @@ class App:
         m.add_separator()
         auto = starts_with_windows()
         m.add_command(label=("•  " if auto else "    ") + "Start with Windows", command=lambda: start_with_windows(not auto))
-        m.add_command(label="Quit", command=self.root.destroy)
+        m.add_command(label="Quit", command=self.quit)
         self.menu_open = True
         try:
             m.tk_popup(e.x_root, e.y_root)   # returns once the menu is closed
