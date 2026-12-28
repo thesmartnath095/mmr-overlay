@@ -68,6 +68,11 @@ class LiveMatch:
 
     def clear(self):
         self.guid, self.players, self.ended, self.stats = "", {}, False, {}
+        self.board, self.left = None, False   # board: winning team if the match stopped now. left: gone from the match
+
+    @property
+    def playing(self) -> bool:
+        return bool(self.guid) and not self.ended
 
     def feed(self, message: dict, me: str | None):
         """Returns "lobby" when the players changed, "win" or "loss" once at the end, else None."""
@@ -80,6 +85,11 @@ class LiveMatch:
         if not isinstance(data, dict):
             return None
         if event == "MatchDestroyed":
+            mine = self.players.get(me or "")
+            if mine and not self.ended and self.board is not None:
+                # Left so fast that the end was never sent, but the clock had run out: the score tells.
+                self.ended = self.left = True
+                return "win" if self.board == mine.team else "loss"
             had = bool(self.players)
             self.clear()
             return "lobby" if had else None
@@ -90,7 +100,7 @@ class LiveMatch:
             self.clear()
             self.guid = guid
         if event == "UpdateState" and not self.ended:
-            changed = False
+            changed, self.board = False, self.decided(data.get("Game"))
             for p in data.get("Players") or []:
                 pid, team = "|".join(str(p.get("PrimaryId", "")).split("|")[:2]), p.get("TeamNum")
                 name = str(p.get("Name", ""))
@@ -104,11 +114,21 @@ class LiveMatch:
                     self.players[key], changed = new, True
             return "lobby" if changed else None
         if event == "MatchEnded" and not self.ended:
+            self.ended = True
             mine = self.players.get(me or "")
-            if mine and data.get("WinnerTeamNum") in (0, 1):
-                self.ended = True
+            if mine and data.get("WinnerTeamNum") in (0, 1):   # -1: no contest
                 return "win" if data["WinnerTeamNum"] == mine.team else "loss"
         return None
+
+    @staticmethod
+    def decided(game) -> int | None:
+        """The winning team once the clock is at zero or a golden goal is in, else None."""
+        try:
+            score = {team["TeamNum"]: team["Score"] for team in game["Teams"]}
+            over = game.get("bHasWinner") or game.get("bOvertime") or game["TimeSeconds"] <= 0
+            return None if not over or score[0] == score[1] else int(score[1] > score[0])
+        except (KeyError, TypeError):
+            return None
 
     def side(self, me: str | None, opponents: bool) -> list[Player]:
         mine = self.players.get(me or "")

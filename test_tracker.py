@@ -165,6 +165,32 @@ class Live(unittest.TestCase):
         self.assertEqual(m.feed({"Event": "MatchDestroyed", "Data": {}}, self.ME), "lobby")
         self.assertEqual(m.side(self.ME, True), [])
 
+    def game(self, blue, orange, seconds, overtime=False):
+        message = state(("Me", f"{self.ME}|0", 0), ("Foe", "Epic|zz|0", 1))
+        message["Data"]["Game"] = {"Teams": [{"TeamNum": 0, "Score": blue}, {"TeamNum": 1, "Score": orange}], "TimeSeconds": seconds, "bOvertime": overtime, "bHasWinner": False}
+        return message
+
+    def test_leaving_at_once_still_gives_the_result(self):
+        gone = {"Event": "MatchDestroyed", "Data": {"MatchGuid": "G1"}}
+        for last, expected in (((2, 1, 0), "win"), ((1, 2, 0), "loss"), ((3, 2, 0, True), "win"), ((2, 1, 40), "lobby"), ((2, 2, 0, True), "lobby")):
+            m = live.LiveMatch()
+            m.feed(self.game(*last), self.ME)
+            self.assertTrue(m.playing)
+            self.assertEqual(m.feed(gone, self.ME), expected, last)
+            self.assertFalse(m.playing)
+        m = live.LiveMatch()
+        m.feed(self.game(2, 1, 0), self.ME)
+        m.feed({"Event": "MatchEnded", "Data": {"MatchGuid": "G1", "WinnerTeamNum": 0}}, self.ME)
+        self.assertEqual(m.feed(gone, self.ME), "lobby")   # not counted twice
+
+    def test_playing(self):
+        m = live.LiveMatch()
+        self.assertFalse(m.playing)
+        m.feed({"Event": "CountdownBegin", "Data": {"MatchGuid": "G1"}}, self.ME)
+        self.assertTrue(m.playing)
+        self.assertIsNone(m.feed({"Event": "MatchEnded", "Data": {"MatchGuid": "G1", "WinnerTeamNum": -1}}, self.ME))
+        self.assertFalse(m.playing)
+
     def test_offline_is_ignored(self):
         self.assertIsNone(live.LiveMatch().feed(state(("Me", self.ME + "|0", 0), guid=""), self.ME))
 
@@ -200,6 +226,42 @@ class Live(unittest.TestCase):
             self.assertEqual(live.read_settings(f), (True, 49123))
             self.assertEqual(f.read_bytes(), before.replace(b"Rate=0", b"Rate=2"))
             self.assertEqual((Path(d) / "TAStatsAPI.ini.before-overlay").read_bytes(), before)
+
+
+class Estimates(unittest.TestCase):
+    def told(self, *signs):
+        """Two rated matches, then one match per sign while a friend searches: nothing logged. 0: unknown result."""
+        log = Log().search(1000).join().end().search(1009).join().end().search(1000)
+        for _ in signs:
+            log.join().end()
+        ev = log.events()
+        ev += [t.Event("result", ev[-1].at, value=v, account=ev[0].account, key=f"wID{3 + i}") for i, v in enumerate(signs) if v]
+        ms = t.build_matches(ev, ev[0].account)
+        return t.estimate(ev, ev[0].account, ms, 11, ms[-1:])
+
+    def test_friend_searching(self):
+        guess, session = self.told(1, 1, -1)
+        self.assertEqual((guess.mmr, guess.told, guess.missing, guess.usable, session), (1009, 3, 0, True, -9))
+        self.assertEqual(self.told(0)[0], t.Estimate(1000))   # nothing known yet: the logged rating
+
+    def test_too_many_unknown(self):
+        self.assertTrue(self.told(0, 0, 1)[0].usable)
+        self.assertFalse(self.told(0, 0, 0, 1)[0].usable)
+
+    def test_exact_again_after_a_search(self):
+        ev = Log().search(1000).join().end().search(1011).events()
+        ms = t.build_matches(ev, ev[0].account)
+        self.assertEqual(t.estimate(ev, ev[0].account, ms, 11, ms), (t.Estimate(1011), 0))
+        self.assertEqual(t.estimate(ev, ev[0].account, ms, 13), (None, 0))
+
+    def test_in_a_match_from_the_log(self):
+        log, p, seen = Log().search(1000).join(), t.LogParser(), []
+        log.add("DevNet: Browse: JoinGameTransition?game=X?GameTags=Freeplay?Name=N").add("DevNet: Browse: 13.36.230.229:9066/MENU_Main_p?Name=N").end()
+        log.join().add("DevNet: Browse: UF_Day_P?Game=X?GameTags=Freeplay").join().add("DevNet: Browse: MENU_Main_p?closed")
+        for line in log.lines[2:]:
+            p.feed(line)
+            seen.append(p.playing)
+        self.assertEqual(seen, [False] * 3 + [True] * 3 + [False, True, False, True, False])
 
 
 class Overlay(unittest.TestCase):

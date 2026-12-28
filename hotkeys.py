@@ -30,6 +30,20 @@ def combo(state: int, keycode: int) -> str | None:
     return "+".join([*mods, name])
 
 
+def game_open() -> bool:
+    """Is there a Rocket League window?"""
+    user32, found, title = ctypes.WinDLL("user32"), [], ctypes.create_unicode_buffer(200)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(hwnd, _):
+        user32.GetWindowTextW(wintypes.HWND(hwnd), title, 200)
+        if title.value.startswith(GAME) and user32.IsWindowVisible(wintypes.HWND(hwnd)):
+            found.append(hwnd)
+        return not found
+    user32.EnumWindows(look, 0)
+    return bool(found)
+
+
 class Hotkeys(threading.Thread):
     def __init__(self, keys: dict[str, str], queue):
         super().__init__(daemon=True)

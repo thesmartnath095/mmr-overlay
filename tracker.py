@@ -40,6 +40,7 @@ END = re.compile(r"HandleGameStateChanged Current player match score = (\d+)")
 MEMBER = re.compile(r"Party: (?:HandleLobbyMemberStatusUpdate|HandleLobbyReceiveBinaryData) .*?(?:MemberID|PlayerUID)=(\w+\|\w+)")
 PARTY_RESET = re.compile(r"Party: (?:HandleJoinLobby|HandleLobbyDestroyed)|HandleLobbyMemberStatusUpdate .*Status=(?:Left|Disconnected)")
 LOGIN = re.compile(r"HandleLocalPlayerLoginStatusChanged PlayerName=(.+?) PlayerID=(\w+\|\w+)")
+AWAY = re.compile(r"DevNet: Browse: (?!JoinGameTransition)[A-Za-z]\w*(?:\?|$)")   # menu or freeplay; a match has an IP address
 OPENED = re.compile(r"Log file open, (\d\d)/(\d\d)/(\d{4}) (\d\d):(\d\d):(\d\d)")
 
 
@@ -88,6 +89,7 @@ class LogParser:
         self.party: set[str] = set()          # members of the current party
         self.party_size = 1
         self.names: dict[str, str] = {}       # own accounts: tag -> name
+        self.playing = False                  # in a match, as far as the log tells
 
     def feed(self, line: str) -> Event | None:
         event = self._read(line)
@@ -123,6 +125,8 @@ class LogParser:
             self.party.clear()
         elif m := MEMBER.search(line):
             self.party.add(m[1])
+        if AWAY.search(line):
+            self.playing = False
         if m := LEADER.search(line):
             self.leader = m[1]
         elif m := RATING.search(line):
@@ -143,12 +147,13 @@ class LogParser:
         elif self.start is None:
             return None
         elif m := JOIN.search(line):
-            self.match = m[2]
+            self.match, self.playing = m[2], int(m[1]) not in NOT_COUNTED
             mates = sorted(tag(p) for p in self.party - {self.me})
             # Only a complete list is kept: a missing friend would skew the results of the others.
             known = self.me and mates and len(mates) == self.party_size - 1
             return Event("join", self.start + offset, int(m[1]), owner=",".join(mates) if known else "me", key=f"j{m[2]}")
         elif m := END.search(line):
+            self.playing = False
             if who := ME.search(line):
                 self.me = who[1]
             if self.match:
@@ -429,6 +434,36 @@ def session_change(events: list[Event], account: str, session: list[Match], play
     if abs(after.value - last.value) * 20 <= MAX_ONE_MATCH:   # more: a season reset came in between
         last = after
     return to_mmr(last.value) - to_mmr(first.value)
+
+
+@dataclass
+class Estimate:
+    """Own MMR when the game has not logged it yet, from the results told by the live feed."""
+    mmr: int
+    gain: int = 0       # added to the last logged rating
+    told: int = 0       # results used
+    missing: int = 0    # earlier matches without a result: too many, and the estimate means nothing
+
+    @property
+    def usable(self) -> bool:
+        return self.missing <= 2
+
+
+def estimate(events: list[Event], account: str, matches: list[Match], playlist: int, session: list[Match] = ()) -> tuple[Estimate | None, int]:
+    """
+    The game logs a rating only when this PC starts a search: never while a friend does it. Until
+    then each known result counts for the usual change. Also returns the part gained in the session.
+    """
+    rating = current_ratings(events, account).get(playlist)
+    if not rating:
+        return None, 0
+    usual = _typical_changes([e for e in events if e.account == account]).get(playlist, 9.0)
+    later = [m for m in matches if m.playlist == playlist and m.at > rating.at and m.result != "unplayed"]
+    sign = {"win": 1, "loss": -1}
+    gain = lambda ms: round(sum(sign.get(m.result, 0) for m in ms) * usual)
+    ids = {m.id for m in session}
+    return (Estimate(to_mmr(rating.value) + gain(later), gain(later), sum(m.result in sign for m in later), sum(m.result not in sign for m in later[:-1])),
+            gain([m for m in later if m.id in ids]))
 
 
 def peak(events: list[Event], account: str, playlist: int) -> int | None:
